@@ -4,6 +4,30 @@
 
 Needs Yerux 3.2.7 or newer.
 
+Phase 3 of the plan: gradients, clips by path, images and shadows. The baseline JPEG decoder moves to phase 3b.
+
+- `gradient`: `Shader` (linear and radial), `Stop`, `Extend` (clamp, repeat, mirror), built by `linear` and `radial`;
+  interpolation between premultiplied stops through a table of 256 colors; the stop list, the geometry and the radius
+  are checked (`MAX_GRADIENT_STOPS` is now in use).
+- `Paint`: a `shader` field, `shaded`, `Paint.with_shader`, `without_shader`, `has_shader`. A shaded paint works with
+  every fill, stroke, rectangle, line and `clear`. Code that builds a `Paint` field by field must add `shader`.
+- `Canvas.clip_path`: anti-aliased clip by a path, intersecting with the clip in force, undone by `restore`, with a
+  budget of `MAX_CLIP_MASK_BYTES` for the masks; `Canvas.mask_memory`. Every drawing call honors the masks.
+- `image`: `ImagePaint` (sampling, opacity, blend mode), `Sampling` (nearest, bilinear); `Canvas.draw_image`,
+  `draw_image_rect`, `draw_image_part` and `draw_image_matrix` with bounded affine transforms
+  (`MAX_TRANSFORM_TERM`).
+- `shadow`: `blur`, `blur_plane` (three box passes per axis) and `shadow_plane`; `Canvas.draw_shadow` and
+  `draw_shadow_rect`; `MAX_BLUR_RADIUS` and `MAX_BLUR_PIXELS`.
+- `span`, `mask`: the single routine that blends a run of pixels with a color or a shader and a clip mask, and the
+  mask type. `scan.fill` now takes the `Paint`, the translation and the masks instead of a color and a blend mode, and
+  `scan.coverage_of` returns the coverage of a shape as bytes. `Surface.blend_pixel` blends one pixel exactly like
+  `blend_cover`. These are public only for the modules of the library (listed in `tools/internal`).
+- Output of phases 1 and 2 is unchanged: the 31 earlier goldens are byte for byte the same.
+- Tests: 23 new goldens (54 in all), properties, a negative test for each new cap and fuzzing of random gradients,
+  clips, images and shadows with coordinates up to the largest integer.
+- Benchmarks for phase 3 in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+- Not in this round: the baseline JPEG decoder (phase 3b), conic gradients, mipmaps and the extra blend modes.
+
 Phase 2 of the plan: anti-aliased paths and strokes.
 
 - `path`: `Path`, `Verb`, `FillRule` and `PathBuilder` (`move_to`, `line_to`, `quad_to`, `cubic_to`, `close`,

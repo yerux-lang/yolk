@@ -11,9 +11,10 @@ Yerux 3.2.7 or newer. New here? Read [Getting started](docs/getting-started.md);
 [API](docs/API.txt) · [Stability](docs/STABILITY.md) · [Benchmarks](docs/BENCHMARKS.md) · [Testing](docs/testing.md) ·
 [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
 
-Status: **0.1.0 released, phase 2 of 5 in the working tree (see the [changelog](CHANGELOG.md)).** Surfaces, colors,
-rectangles, lines, clipping, PNG reading and writing, anti-aliased paths with curves, fills and strokes work and are
-tested. Gradients, images and text come in the next phases (see the table below).
+Status: **0.1.0 released, phase 3 of 5 in the working tree (see the [changelog](CHANGELOG.md)).** Surfaces, colors,
+rectangles, lines, clipping by rectangle and by path, PNG reading and writing, anti-aliased paths with curves, fills
+and strokes, linear and radial gradients, scaled and transformed images and soft shadows work and are tested. JPEG
+reading (phase 3b) and text (phase 4) come next (see the table below).
 
 ```toml
 [dependencies]
@@ -39,9 +40,10 @@ Path coordinates are 24.8 fixed point (256 units to a pixel), so curves and edge
 
 - **Surface**: RGBA8, premultiplied by alpha, rows from the top, in a flat `List<UInt8>`. One pixel format and one
   blend path.
-- **Canvas**: `save` and `restore`, whole-pixel `translate`, rectangular `clip_rect`, `clear`, `draw_rect` and
-  `draw_line` (any width), `fill_path`, `stroke_path`, `fill_oval`, `fill_circle` and `fill_round_rect`. A canvas owns its surface because a borrow cannot be stored in a struct;
-  `into_surface` hands it back.
+- **Canvas**: `save` and `restore`, whole-pixel `translate`, `clip_rect` and `clip_path`, `clear`, `draw_rect` and
+  `draw_line` (any width), `fill_path`, `stroke_path`, `fill_oval`, `fill_circle`, `fill_round_rect`, the image
+  calls and `draw_shadow`. A canvas owns its surface because a borrow cannot be stored in a struct; `into_surface`
+  hands it back.
 - **Paths**: `PathBuilder` (`move_to`, `line_to`, `quad_to`, `cubic_to`, `close`) in 24.8 fixed point, capped in verbs
   and points; ovals, circles, rectangles and rounded rectangles as ready-made paths; `Path.transform` with a 16.16
   `Matrix` (`translate`, `scale`, `rotate`, `skew`, `concat`).
@@ -50,6 +52,16 @@ Path coordinates are 24.8 fixed point (256 units to a pixel), so curves and edge
   one pass per row, with no supersampling. Shapes with a flat color fill, so each pixel is blended once.
 - **Strokes**: `Canvas.stroke_path` with any width from a fraction of a pixel to 1024, miter, bevel and round joins
   (with a miter limit), butt, square and round caps, closed and open contours, and dots for zero-length contours.
+- **Gradients**: `linear_gradient` and `radial_gradient` with up to 64 color stops, clamp, repeat or mirror beyond the
+  ends, colors interpolated premultiplied through a table of 256 entries. `shaded(shader)` (or `Paint.with_shader`)
+  makes a paint that fills rectangles, lines, paths, strokes and ovals with it; the blend mode still applies.
+- **Clip by path**: `Canvas.clip_path` narrows the clip to the inside of a path with an anti-aliased coverage mask;
+  clips intersect, `save` and `restore` bring the earlier clip back, and the memory of the masks is capped.
+- **Images**: `draw_image`, `draw_image_rect`, `draw_image_part` and `draw_image_matrix` draw a `Surface` with nearest
+  or bilinear sampling, scaling, any bounded affine transform, opacity, a blend mode and the clip. Drawing at scale
+  one is an exact copy.
+- **Shadows and blur**: `draw_shadow` and `draw_shadow_rect` tint a blurred copy of a shape; `blur` blurs a surface.
+  The blur is three box passes per axis (close to a Gaussian), with the radius and the pixel count capped.
 - **Blending**: source-over, source, clear, destination-in and destination-out, with exact rounded division by 255.
   Blending is done directly on sRGB values; there is no color management.
 - **Numbers**: `Int` throughout. Pixel coordinates are whole pixels; points use 24.8 fixed point and matrices use
@@ -60,10 +72,13 @@ Path coordinates are 24.8 fixed point (256 units to a pixel), so curves and edge
   written for Yolk.
 - **Safety**: every input size is capped before memory is reserved (see [Limits](#limits)); arithmetic is always
   checked; hostile PNG files are refused, not crashed on.
-- **Tests**: 31 golden images compared at tolerance 0, properties (an aligned rectangle path is exactly `draw_rect`,
+- **Tests**: 54 golden images compared at tolerance 0, properties (an aligned rectangle path is exactly `draw_rect`,
   a circle is symmetric, the coverage of two halves adds up), a supersampling reference, PNG round trips, the files of
-  another encoder, a negative test for every cap, a decompression bomb and deterministic fuzzing of PNG data and of
-  random paths with coordinates up to the largest integer.
+  another encoder, a negative test for every cap, a decompression bomb and deterministic fuzzing of PNG data, of
+  random paths and of random gradients, clips, images and shadows with coordinates up to the largest integer. Phase 3
+  adds 23 goldens (54 in all), properties (a gradient with two equal stops is flat, a clip by an aligned rectangle path
+  is `clip_rect`, drawing an image at scale one is a copy, a quarter turn is an exact transposition) and a negative
+  test for each new cap.
 
 ## Coverage against the reference engine
 
@@ -74,7 +89,7 @@ The reference is the mature, full-featured 2D engine this project is sized again
 |---|---|---|
 | Premultiplied 8-bit RGBA surface | yes | 1 |
 | Other pixel formats (gray, 16-bit, float, wide gamut) | no, by design | none |
-| Canvas with save and restore, clip stack | yes, rectangle clip and integer translation | 1 |
+| Canvas with save and restore, clip stack | yes, rectangle clip, clip by path and integer translation | 1, 3 |
 | Scale, rotation and skew | yes, applied to paths with `Path.transform` (rectangles and lines use whole-pixel translation only) | 2 |
 | Rectangles | yes | 1 |
 | Lines of any width | yes, square pen | 1 |
@@ -83,13 +98,13 @@ The reference is the mature, full-featured 2D engine this project is sized again
 | Stroking with joins and caps | yes: miter, bevel, round; butt, square, round | 2 |
 | Dashes and path effects | no | later |
 | Rounded rectangles, circles and ovals | yes | 2 |
-| Clip by path or by mask | no | 3 |
-| Blend modes | 5 of the Porter-Duff set | 1, rest in 3 |
-| Linear and radial gradients | no | 3 |
-| Image drawing and sampling (nearest, bilinear) | no | 3 |
-| Blur and drop shadow | no | 3 |
+| Clip by path or by mask | yes: anti-aliased path clips, intersected, capped in memory (an arbitrary mask given by the caller: no) | 3 |
+| Blend modes | 5 of the Porter-Duff set; no others (the plan adds only those Yonder uses, and it uses none yet) | 1 |
+| Linear and radial gradients | yes, with repeat and mirror; conic and two-point gradients: no | 3 |
+| Image drawing and sampling (nearest, bilinear) | yes, with affine transforms; no mipmaps or cubic filters, transformed edges are not anti-aliased | 3 |
+| Blur and drop shadow | yes: three-pass box blur and a shadow helper | 3 |
 | PNG decode and encode | yes | 1 |
-| JPEG decode | no | 4, optional |
+| JPEG decode | no | 3b (baseline only) |
 | WebP, GIF, BMP, ICO, AVIF, JPEG encode | no, by design | none |
 | TrueType reading, glyph outlines, glyph cache | no | 4 |
 | Text shaping | basic only (advance and simple kerning) | 4 |
@@ -107,17 +122,21 @@ The full list is [docs/API.txt](docs/API.txt); every public name has a doc comme
 
 | Module | Holds |
 |---|---|
-| `yolk` | `new_surface`, `canvas`, `rgb`, `rgba`, `hex`, `rect`, `paint`, `to_png`, `from_png`, `save_png`, `load_png`, `diff`, `version` |
+| `yolk` | `new_surface`, `canvas`, `rgb`, `rgba`, `hex`, `rect`, `paint`, `stop`, `linear_gradient`, `radial_gradient`, `shaded`, `image_paint`, `blur`, `to_png`, `from_png`, `save_png`, `load_png`, `diff`, `version` |
 | `limits` | the caps, as public constants |
 | `color` | `Color`, `rgba`, `rgb`, `hex`, `premultiply`, `unpremultiply`, `div255` |
 | `geom` | `Rect`, `Point`, `Matrix`, `rotate`, `skew`, fixed-point helpers, `clamp_coord`, `div_round` |
 | `path` | `Path`, `PathBuilder`, `Verb`, `FillRule`, `flatten`, `check`, `rect_path`, `oval_path`, `circle_path_fixed`, `round_rect_path` |
 | `stroke` | `Stroke`, `Join`, `Cap`, `stroke`, `outline` |
 | `edge` | `EdgeList`, `edge_list`, `from_flat` |
-| `scan` | `fill` |
-| `surface` | `Surface`, `surface`, `clear`, `pixel`, `stored`, `set_stored`, `blend_rect`, `blend_cover` |
+| `scan` | `fill`, `coverage_of` |
+| `gradient` | `Shader`, `Stop`, `Extend`, `stop`, `linear`, `radial` |
+| `image` | `ImagePaint`, `Sampling`, `image_paint`, and the sampling loop `blit` |
+| `shadow` | `blur`, `blur_plane`, `shadow_plane` |
+| `mask`, `span` | the clip mask type and the one routine that blends a run of pixels |
+| `surface` | `Surface`, `surface`, `clear`, `pixel`, `stored`, `set_stored`, `blend_rect`, `blend_cover`, `blend_pixel` |
 | `blend` | `BlendMode`, `blend_channel` |
-| `paint` | `Paint`, `paint`, `with_blend`, `with_width` |
+| `paint` | `Paint`, `paint`, `shaded`, `with_blend`, `with_width`, `with_shader` |
 | `canvas` | `Canvas`, `canvas`, and its drawing methods |
 | `codec_png` | `encode`, `decode`, `info`, `save`, `load` |
 | `zlib` | `deflate`, `inflate`, `deflate_zlib`, `inflate_zlib`, `adler32` |
@@ -143,15 +162,22 @@ All in `limits.yx`, all checked before memory is reserved.
 | `MAX_CURVE_SEGMENTS` | 1,024 | segments of one curve |
 | `MAX_STROKE_WIDTH` | 1,024 | width of a stroke, in pixels |
 | `MAX_STROKE_POINTS` | 1,000,000 | points of a stroke outline, joins and caps included |
+| `MAX_GRADIENT_STOPS` | 64 | color stops of one gradient |
+| `MAX_CLIP_MASK_BYTES` | 67,108,864 | bytes of all the clip masks of a canvas together (two masks of the largest surface) |
+| `MAX_TRANSFORM_TERM` | 4,194,304 | a term of an image transform (64.0 in 16.16); also refuses shrinking by more than 256 times |
+| `MAX_BLUR_RADIUS` | 128 | radius of a blur, in pixels |
+| `MAX_BLUR_PIXELS` | 4,194,304 | pixels of a blur or shadow buffer, margins included |
 
 The inflated size of a PNG must equal what its header promises, so a decompression bomb stops at that size.
-Constants for later phases (`MAX_GLYPH_PIXELS`, ...) are already defined and not yet used. A path that goes over a cap
+Constants for phase 4 (`MAX_GLYPH_PIXELS`, ...) are already defined and not yet used. A path that goes over a cap
 is refused with an `Err` before the memory for it is reserved; coordinates are clamped, not refused.
 
 ## Performance
 
 A 1024 by 768 surface on one core of a Ryzen 5 4600H: fill 4 ms, a filled circle of radius 380 5 ms, 1,000 small
-paths 22 ms, a thick curved stroke 6 ms, PNG encode 210 ms, decode 70 ms. Details and the plan if a later phase is too
+paths 22 ms, a thick curved stroke 6 ms, a full-screen three-stop gradient 43 ms (radial 52 ms), 200 small clips by
+path with a gradient fill each 26 ms, a 256 by 256 image scaled to the whole surface 34 ms (bilinear 75 ms), PNG
+encode 210 ms, decode 70 ms. Details and the plan if a later phase is too
 slow: [Benchmarks](docs/BENCHMARKS.md).
 
 ## Developing

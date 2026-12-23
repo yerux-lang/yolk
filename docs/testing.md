@@ -18,12 +18,14 @@
 |---|---|
 | `tests/color_geom.yx` | exact division by 255 over all 65,026 inputs, premultiply round trip, fixed point, rectangles, matrices, blend channels |
 | `tests/drawing.yx` | rectangles, lines, clip, translate, save depth, equivalences (halves equal the whole, thin line equals rectangle) |
-| `tests/golden.yx`, `tests/scenes.yx`, `tests/pathscenes.yx` | 31 scenes (15 of rectangles and lines, 16 of paths and strokes) against `tests/golden/*.png`, tolerance 0 |
+| `tests/golden.yx`, `tests/scenes.yx`, `tests/pathscenes.yx`, `tests/scenes3.yx` | 54 scenes (15 of rectangles and lines, 16 of paths and strokes, 23 of gradients, clips, images and shadows) against `tests/golden/*.png`, tolerance 0 |
 | `tests/paths.yx` | builder, flattening bounds, exact coverage properties (aligned rectangle equals `draw_rect`, circle symmetry, halves add up, fill rules), a 32 by 32 supersampling reference, transforms, stroke geometry |
 | `tests/png.yx` | round trips, the fixtures of another encoder, every color type and bit depth |
 | `tests/hostile.yx` | a negative test for every cap; truncated, corrupted and malicious PNG and zlib data; a decompression bomb |
 | `tests/hostile_paths.yx` | a negative test for every cap of phase 2: verbs, points, flattened edges, stroke width, stroke points; extreme coordinates and degenerate shapes |
-| `tests/fuzz.yx` | deterministic fuzzing with a fixed seed: drawing calls, PNG and zlib mutations, random paths |
+| `tests/phase3.yx` | properties of phase 3: a gradient of two equal stops is flat and equals a plain fill, premultiplied interpolation, repeat and mirror, a clip by an aligned rectangle path is `clip_rect`, clips intersect and restore, drawing an image at scale one is a copy, a quarter turn is an exact transposition, blur and shadow |
+| `tests/hostile3.yx` | a negative test for every cap of phase 3: gradient stops and geometry, clip mask memory, mask and save depth, image transform terms, blur radius and size, shadow size |
+| `tests/fuzz.yx` | deterministic fuzzing with a fixed seed: drawing calls, PNG and zlib mutations, random paths, random gradients, clips by path, images and shadows with absurd coordinates, random blurs |
 
 ## Golden images
 

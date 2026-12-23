@@ -1,9 +1,13 @@
-// The performance spike: fill, encode and decode a 1024x768 surface (phase 1) and draw paths and strokes on it (phase 2).
+// The performance spike: fill, encode and decode a 1024x768 surface (phase 1), draw paths and strokes on it (phase 2)
+// and draw gradients, clips by path, images and shadows (phase 3).
 // Run with `yerux run src/main.yx`.
 import yolk.canvas
 import yolk.codec_png
 import yolk.color
 import yolk.geom
+import yolk.gradient
+import yolk.image
+import yolk.shadow
 import yolk.paint
 import yolk.path
 import yolk.stroke
@@ -78,7 +82,111 @@ fn paths_bench() {
   print("  200 long polylines, w=2         {thin} ms")
 }
 
+fn two_stops() -> List<gradient.Stop> {
+  var st = List<gradient.Stop>.new()
+  st.push(gradient.stop(0, color.rgb(250, 90, 30)))
+  st.push(gradient.stop(32768, color.rgba(240, 220, 60, 200)))
+  st.push(gradient.stop(65536, color.rgb(20, 40, 160)))
+  return st
+}
+
+fn phase3_bench() {
+  var c = canvas.canvas(surface.surface(1024, 768).unwrap())
+  let lin = gradient.linear(0, 0, px(1024), px(768), two_stops(), gradient.Extend.Clamp).unwrap()
+  let rad = gradient.radial(px(512), px(384), px(500), two_stops(), gradient.Extend.Clamp).unwrap()
+  let full = geom.rect(0, 0, 1024, 768)
+  var t = time.monotonic_ns()
+  c.draw_rect(full, paint.shaded(lin))
+  let lin_ms = ms(t, time.monotonic_ns())
+  t = time.monotonic_ns()
+  c.draw_rect(full, paint.shaded(rad))
+  let rad_ms = ms(t, time.monotonic_ns())
+  t = time.monotonic_ns()
+  let _ = c.fill_circle(px(512), px(384), px(380), paint.shaded(lin))
+  let lin_circle = ms(t, time.monotonic_ns())
+  // 200 clips by path: each one is a save, a clip by a circle of about 40 pixels, a gradient fill and a restore
+  t = time.monotonic_ns()
+  for i in 0..200 {
+    let _ = c.save()
+    let _ = c.clip_path(path.circle_path_fixed(px(20 + (i % 25) * 40), px(20 + (i / 25) * 90), px(20)), path.FillRule.NonZero)
+    c.draw_rect(full, paint.shaded(lin))
+    let _ = c.restore()
+  }
+  let clips_small = ms(t, time.monotonic_ns())
+  // 200 clips in a row on one level, each narrowing a big circle, with no save: one mask is kept
+  var d = canvas.canvas(surface.surface(1024, 768).unwrap())
+  t = time.monotonic_ns()
+  for i in 0..200 {
+    let _ = d.clip_path(path.circle_path_fixed(px(512), px(384), px(500) - i * 600), path.FillRule.NonZero)
+  }
+  let clips_big = ms(t, time.monotonic_ns())
+  var h = canvas.canvas(surface.surface(1024, 768).unwrap())
+  let _ = h.clip_path(path.circle_path_fixed(px(512), px(384), px(380)), path.FillRule.NonZero)
+  t = time.monotonic_ns()
+  h.draw_rect(full, paint.shaded(lin))
+  let masked_fill = ms(t, time.monotonic_ns())
+  t = time.monotonic_ns()
+  h.draw_rect(full, paint.paint(color.rgba(10, 120, 60, 128)))
+  let masked_plain = ms(t, time.monotonic_ns())
+  // images
+  var src = canvas.canvas(surface.surface(256, 256).unwrap())
+  src.draw_rect(geom.rect(0, 0, 256, 256), paint.shaded(gradient.radial(px(128), px(128), px(180), two_stops(), gradient.Extend.Mirror).unwrap()))
+  let img = src.into_surface()
+  var e = canvas.canvas(surface.surface(1024, 768).unwrap())
+  let nearest = image.image_paint()
+  let smooth = image.image_paint().with_sampling(image.Sampling.Bilinear)
+  t = time.monotonic_ns()
+  e.draw_image_rect(img, full, nearest)
+  let img_nearest = ms(t, time.monotonic_ns())
+  t = time.monotonic_ns()
+  e.draw_image_rect(img, full, smooth)
+  let img_bilinear = ms(t, time.monotonic_ns())
+  t = time.monotonic_ns()
+  let m = geom.translate(px(512), px(40)).concat(geom.rotate(30 * 65536)).concat(geom.scale(3 * 65536, 3 * 65536))
+  let _ = e.draw_image_matrix(img, m, smooth)
+  let img_rotated = ms(t, time.monotonic_ns())
+  var big = canvas.canvas(surface.surface(1024, 768).unwrap())
+  big.draw_rect(full, paint.shaded(lin))
+  let large = big.into_surface()
+  var f = canvas.canvas(surface.surface(512, 384).unwrap())
+  t = time.monotonic_ns()
+  f.draw_image_rect(large, geom.rect(0, 0, 512, 384), smooth)
+  let img_down = ms(t, time.monotonic_ns())
+  t = time.monotonic_ns()
+  f.draw_image(img, 0, 0, nearest)
+  let img_copy = ms(t, time.monotonic_ns())
+  // shadows
+  var g = canvas.canvas(surface.surface(1024, 768).unwrap())
+  t = time.monotonic_ns()
+  let _ = g.draw_shadow_rect(geom.rect(100, 100, 400, 300), 4, 6, 8, color.rgba(0, 0, 0, 150))
+  let shadow_8 = ms(t, time.monotonic_ns())
+  t = time.monotonic_ns()
+  let _ = g.draw_shadow_rect(geom.rect(100, 100, 400, 300), 4, 6, 32, color.rgba(0, 0, 0, 150))
+  let shadow_32 = ms(t, time.monotonic_ns())
+  t = time.monotonic_ns()
+  let blurred = shadow.blur(large, 4).unwrap()
+  let blur_all = ms(t, time.monotonic_ns())
+  print("phase 3 on 1024x768")
+  print("  full-screen linear gradient, 3 stops     {lin_ms} ms")
+  print("  full-screen radial gradient              {rad_ms} ms")
+  print("  gradient circle radius 380 (round edge)  {lin_circle} ms")
+  print("  200 x (save, clip by 40 px circle, gradient rect, restore)  {clips_small} ms")
+  print("  200 clips in a row, circles shrinking from 500 to 33 px  {clips_big} ms")
+  print("  full-screen gradient through a circle-380 mask  {masked_fill} ms")
+  print("  full-screen translucent color through it        {masked_plain} ms")
+  print("  image 256x256 to 1024x768, nearest       {img_nearest} ms")
+  print("  image 256x256 to 1024x768, bilinear      {img_bilinear} ms")
+  print("  image 256x256 rotated 30 deg x3, bilinear {img_rotated} ms")
+  print("  image 1024x768 to 512x384, bilinear      {img_down} ms")
+  print("  image 256x256 copied                     {img_copy} ms")
+  print("  shadow of 300x200 rect, radius 8         {shadow_8} ms")
+  print("  shadow of 300x200 rect, radius 32        {shadow_32} ms")
+  print("  blur of the whole 1024x768, radius 4     {blur_all} ms")
+  print("  {blurred.width} {e.width()} {f.width()}")
+}
+
 fn main() {
+  phase3_bench()
   paths_bench()
   var t = time.monotonic_ns()
   var s = surface.surface(1024, 768).unwrap()

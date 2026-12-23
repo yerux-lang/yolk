@@ -7,15 +7,23 @@ blend: enum BlendMode
 blend: fn blend_channel(mode: BlendMode, s: Int, sa: Int, d: Int) -> Int
 canvas: Canvas.fn clear(mut self, c: view color.Color)
 canvas: Canvas.fn clip_bounds(view self) -> geom.Rect
+canvas: Canvas.fn clip_path(mut self, shape: view path.Path, rule: path.FillRule) -> Result<Int, String>
 canvas: Canvas.fn clip_rect(mut self, r: view geom.Rect)
+canvas: Canvas.fn draw_image(mut self, img: view surface.Surface, x: Int, y: Int, ip: view image.ImagePaint)
+canvas: Canvas.fn draw_image_matrix(mut self, img: view surface.Surface, m: view geom.Matrix, ip: view image.ImagePaint) -> Result<Int, String>
+canvas: Canvas.fn draw_image_part(mut self, img: view surface.Surface, src: view geom.Rect, dst: view geom.Rect, ip: view image.ImagePaint)
+canvas: Canvas.fn draw_image_rect(mut self, img: view surface.Surface, dst: view geom.Rect, ip: view image.ImagePaint)
 canvas: Canvas.fn draw_line(mut self, x0: Int, y0: Int, x1: Int, y1: Int, p: view paint.Paint)
 canvas: Canvas.fn draw_rect(mut self, r: view geom.Rect, p: view paint.Paint)
+canvas: Canvas.fn draw_shadow(mut self, shape: view path.Path, rule: path.FillRule, dx: Int, dy: Int, radius: Int, c: view color.Color) -> Result<Int, String>
+canvas: Canvas.fn draw_shadow_rect(mut self, r: view geom.Rect, dx: Int, dy: Int, radius: Int, c: view color.Color) -> Result<Int, String>
 canvas: Canvas.fn fill_circle(mut self, cx: Int, cy: Int, radius: Int, p: view paint.Paint) -> Result<Int, String>
 canvas: Canvas.fn fill_oval(mut self, r: view geom.Rect, p: view paint.Paint) -> Result<Int, String>
 canvas: Canvas.fn fill_path(mut self, shape: view path.Path, p: view paint.Paint, rule: path.FillRule) -> Result<Int, String>
 canvas: Canvas.fn fill_round_rect(mut self, r: view geom.Rect, rx: Int, ry: Int, p: view paint.Paint) -> Result<Int, String>
 canvas: Canvas.fn height(view self) -> Int
 canvas: Canvas.fn into_surface(self) -> surface.Surface
+canvas: Canvas.fn mask_memory(view self) -> Int
 canvas: Canvas.fn pixel(view self, x: Int, y: Int) -> Option<color.Color>
 canvas: Canvas.fn restore(mut self) -> Bool
 canvas: Canvas.fn save(mut self) -> Result<Int, String>
@@ -83,6 +91,29 @@ geom: fn translate(x: Int, y: Int) -> Matrix
 geom: struct Matrix
 geom: struct Point
 geom: struct Rect
+gradient: Extend.Clamp
+gradient: Extend.Mirror
+gradient: Extend.Repeat
+gradient: Shader.fn color_at(view self, x: Int, y: Int) -> color.Color
+gradient: Shader.fn table_color(view self, i: Int) -> color.Color
+gradient: const MAX_SHADER_COORD: Int
+gradient: enum Extend
+gradient: fn linear(x0: Int, y0: Int, x1: Int, y1: Int, stops: view [Stop], extend: Extend) -> Result<Shader, String>
+gradient: fn radial(cx: Int, cy: Int, radius: Int, stops: view [Stop], extend: Extend) -> Result<Shader, String>
+gradient: fn stop(offset: Int, c: color.Color) -> Stop
+gradient: struct Shader
+gradient: struct Stop
+image: ImagePaint.fn with_blend(view self, mode: blend.BlendMode) -> ImagePaint
+image: ImagePaint.fn with_opacity(view self, opacity: Int) -> ImagePaint
+image: ImagePaint.fn with_sampling(view self, s: Sampling) -> ImagePaint
+image: Sampling.Bilinear
+image: Sampling.Nearest
+image: enum Sampling
+image: fn image_paint() -> ImagePaint
+image: struct ImagePaint
+limits: const MAX_BLUR_PIXELS: Int
+limits: const MAX_BLUR_RADIUS: Int
+limits: const MAX_CLIP_MASK_BYTES: Int
 limits: const MAX_COORD: Int
 limits: const MAX_CURVE_SEGMENTS: Int
 limits: const MAX_DECODED_PIXELS: Int
@@ -101,9 +132,14 @@ limits: const MAX_STROKE_POINTS: Int
 limits: const MAX_STROKE_WIDTH: Int
 limits: const MAX_SURFACE_PIXELS: Int
 limits: const MAX_SURFACE_SIDE: Int
+limits: const MAX_TRANSFORM_TERM: Int
+paint: Paint.fn has_shader(view self) -> Bool
 paint: Paint.fn with_blend(view self, mode: blend.BlendMode) -> Paint
+paint: Paint.fn with_shader(view self, s: view gradient.Shader) -> Paint
 paint: Paint.fn with_width(view self, width: Int) -> Paint
+paint: Paint.fn without_shader(view self) -> Paint
 paint: fn paint(c: color.Color) -> Paint
+paint: fn shaded(s: view gradient.Shader) -> Paint
 paint: struct Paint
 path: FillRule.EvenOdd
 path: FillRule.NonZero
@@ -141,6 +177,8 @@ path: struct Flat
 path: struct Path
 path: struct PathBuilder
 scan: fn fill(
+shadow: fn blur(s: view surface.Surface, radius: Int) -> Result<surface.Surface, String>
+shadow: fn blur_plane(plane: view [UInt8], w: Int, h: Int, radius: Int) -> Result<List<UInt8>, String>
 stroke: Cap.Butt
 stroke: Cap.Round
 stroke: Cap.Square
@@ -157,6 +195,7 @@ stroke: fn outline(f: view path.Flat, st: view Stroke, clip: view geom.Rect, dx:
 stroke: fn stroke(width: Int) -> Stroke
 stroke: struct Stroke
 surface: Surface.fn blend_cover(mut self, area: view geom.Rect, src: view color.Color, mode: blend.BlendMode, cover: Int)
+surface: Surface.fn blend_pixel(mut self, x: Int, y: Int, src: view color.Color, mode: blend.BlendMode, cover: Int)
 surface: Surface.fn blend_rect(mut self, area: view geom.Rect, src: view color.Color, mode: blend.BlendMode)
 surface: Surface.fn bounds(view self) -> geom.Rect
 surface: Surface.fn clear(mut self, c: view color.Color)
@@ -166,17 +205,23 @@ surface: Surface.fn stored(view self, x: Int, y: Int) -> Option<color.Color>
 surface: fn surface(width: Int, height: Int) -> Result<Surface, String>
 surface: struct Surface
 yolk: fn black() -> Color
+yolk: fn blur(s: view Surface, radius: Int) -> Result<Surface, String>
 yolk: fn canvas(target: Surface) -> Canvas
 yolk: fn diff(a: view Surface, b: view Surface, tolerance: Int) -> DiffReport
 yolk: fn from_png(bytes: view [UInt8]) -> Result<Surface, String>
 yolk: fn hex(value: Int) -> Color
+yolk: fn image_paint() -> ImagePaint
+yolk: fn linear_gradient(x0: Int, y0: Int, x1: Int, y1: Int, stops: view [Stop], extend: Extend) -> Result<Shader, String>
 yolk: fn load_png(path: view String) -> Result<Surface, String>
 yolk: fn new_surface(width: Int, height: Int) -> Result<Surface, String>
 yolk: fn paint(c: Color) -> Paint
+yolk: fn radial_gradient(cx: Int, cy: Int, radius: Int, stops: view [Stop], extend: Extend) -> Result<Shader, String>
 yolk: fn rect(left: Int, top: Int, right: Int, bottom: Int) -> Rect
 yolk: fn rgb(r: Int, g: Int, b: Int) -> Color
 yolk: fn rgba(r: Int, g: Int, b: Int, a: Int) -> Color
 yolk: fn save_png(path: view String, s: view Surface) -> Result<Int, String>
+yolk: fn shaded(s: view Shader) -> Paint
+yolk: fn stop(offset: Int, c: Color) -> Stop
 yolk: fn to_png(s: view Surface) -> Result<List<UInt8>, String>
 yolk: fn transparent() -> Color
 yolk: fn version() -> String

@@ -87,6 +87,45 @@ window. This page records the decisions that shape the code.
   matrix would change their pixel-exact definition. Paths take `Path.transform` first.
 - **Dashes** are not in phase 2: they were in the coverage table of the plan but not in its list of work.
 
+## Decisions of phase 3 (gradients, clips, images, shadows)
+
+- **One blend path for every source.** `span.blend_span` blends one run of one row. With a flat color and no mask it
+  calls `Surface.blend_cover` (which keeps the opaque and full-coverage shortcuts); with a shader or a clip mask it
+  blends pixel by pixel with `Surface.blend_pixel`, which is `blend_cover` on one pixel and gives the same bytes (a
+  test checks every mode and several coverages). So a gradient of two equal stops is byte-identical to a plain fill,
+  edges included. The scan converter hands every run to `blend_span`; it no longer knows about colors.
+- **Gradient table.** The stops become 256 premultiplied entries once, at construction; a pixel costs a position, a
+  table index and four byte reads. Interpolation is between premultiplied stops, rounded to nearest, so fading to
+  transparent never grays. Equal offsets make a hard edge. A stop list is checked before anything is stored: 1 to 64
+  stops, offsets in 0..=65536 and not decreasing, channels in 0..=255.
+- **Positions without overflow.** The geometry of a shader is clamped to 131,072 pixels. A linear position is
+  `((p - p0) . d) / (d . d)` held with 32 fractional bits, computed by division with remainder in four 8-bit steps
+  (the product of the two would not fit in 63 bits) once per run and then advanced by an exact step per pixel. A radial
+  position is `isqrt(dx * dx + dy * dy) * 65536 / radius`. Pixel centres are sampled. Not provided: conic and
+  two-point gradients, and a shader with its own matrix (transform the geometry instead).
+- **Clip by path.** The clip is still a rectangle, now shrunk to the bounds of the path, plus a stack of coverage masks
+  (one byte per pixel of the clip rectangle). A new mask is the new coverage times the mask in force, so masks
+  intersect and only the last one is read. `save` records how many masks exist, `restore` drops the ones made since,
+  and a clip made after the last `save` replaces the previous mask of its level instead of stacking, so a loop of
+  clips holds one mask. A mask that turns out to be all 255 is stored as `full`, with no bytes. The total of the stored
+  masks is capped (`MAX_CLIP_MASK_BYTES`, two masks of the largest surface) and checked, with the worst case for the
+  new mask, before the buffer is reserved. A failed `clip_path` changes nothing.
+- **Images.** The source is always a `Surface`. For each destination pixel the position of its centre in the source
+  is `u0 + a * dx + c * dy` in 8.24 fixed point and advances by whole additions along a row, so there is no division
+  in the loop and a 1:1 draw is exact (`u0` starts at half a texel). Nearest takes the texel the position falls in;
+  bilinear weighs the four around `position - 1/2` with 256 levels per axis and clamps to the source rectangle. A
+  matrix is inverted once in 8.24 fixed point; its terms are capped at 64.0, the inverse at 256.0, and an image sent
+  beyond the coordinate range is refused. Only the pixels of the clipped bounding box are visited, so a huge image
+  drawn small or a huge scale drawn through a small clip costs the destination. Not provided: mipmaps (a strong
+  reduction with bilinear sampling aliases), anti-aliased edges of transformed images, tiling.
+- **Blur and shadow.** Three box passes per axis with running sums (`O(1)` per pixel for any radius), integer rounding
+  per pass; the radius is capped at 128 and the buffer at 4,194,304 pixels, margins of `3 * radius` included. The
+  shadow is the coverage of the shape (the same scan as a clip), blurred, tinted and blended source-over under the
+  clip rectangle and masks.
+- **Deferred to phase 3b.** The baseline JPEG decoder (Huffman tables, inverse DCT, color conversion, the caps on
+  dimensions and memory) and the extra blend modes. No Python imaging library is installed here to make test files, so
+  the decoder needs its own fixtures and a second reader to compare with, which does not fit in this round.
+
 ## Open decisions
 
 - **Free font for the text tests (phase 4).** Candidates under an open license: DejaVu Sans (free license, broad
@@ -101,14 +140,16 @@ window. This page records the decisions that shape the code.
 |---|---|---|
 | 1 | `limits`, `color`, `geom`, `surface`, `blend`, minimal `canvas` with rectangles and lines, PNG codec, `diff`, benchmark, goldens | done in 0.1.0 |
 | 2 | `path`, curve flattening, edge list, scan conversion with exact area coverage, non-zero and even-odd, stroking, rounded rectangles, ovals | done in the working tree (unreleased) |
-| 3 | `paint` shaders and gradients, clip by path and mask, more blend modes, `image` with nearest and bilinear sampling, shadow by blur | planned |
-| 4 | TrueType reader, glyph outlines, glyph cache with a byte budget, basic shaping, text measurement, optional baseline JPEG decode | planned |
+| 3 | `paint` shaders and gradients, clip by path and mask, `image` with nearest and bilinear sampling, shadow by blur | done in the working tree (unreleased); more blend modes and JPEG decode move to 3b |
+| 3b | baseline JPEG decoder with strict caps, the blend modes Yonder asks for | planned |
+| 4 | TrueType reader, glyph outlines, glyph cache with a byte budget, basic shaping, text measurement | planned |
 | 5 | Yonder integration: display list to surface, repaint of a dirty region, a GTK window | planned |
 
 ## Planned modules
 
-`gradient`, `clip`, `image`, `codec_jpeg`, `font`, `glyph`, `glyphcache`, `text`
-join the modules that exist today (`path`, `edge`, `scan` and `stroke` arrived in phase 2). Their caps already have constants in `limits.yx`.
+`codec_jpeg`, `font`, `glyph`, `glyphcache`, `text`
+join the modules that exist today (`path`, `edge`, `scan` and `stroke` arrived in phase 2; `gradient`, `mask`, `span`,
+`image` and `shadow` in phase 3, where the clip lives in `canvas` and `mask`). Their caps already have constants in `limits.yx`.
 
 ## Risks
 
