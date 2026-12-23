@@ -1,0 +1,51 @@
+# Testing
+
+`bash check.sh` runs everything. The pieces:
+
+| Command | What it checks |
+|---|---|
+| `python3 tools/check_docs.py` | every public name has a `///` doc comment |
+| `python3 docs/check_snippets.py` | the code blocks of the docs are in the files they name |
+| `bash tools/api.sh \| diff docs/API.txt -` | the public API is the one listed |
+| `yerux test src tests` | all tests below |
+| `python3 tools/png_check.py tests/golden/*.png` | the goldens are valid PNG for a decoder that is not Yolk (CRC-32, zlib, Adler-32, filters) |
+| `examples/draw` | the example builds, runs, and writes a PNG the same checker accepts |
+| `bench` | the benchmark program still builds |
+
+## The test files
+
+| File | Content |
+|---|---|
+| `tests/color_geom.yx` | exact division by 255 over all 65,026 inputs, premultiply round trip, fixed point, rectangles, matrices, blend channels |
+| `tests/drawing.yx` | rectangles, lines, clip, translate, save depth, equivalences (halves equal the whole, thin line equals rectangle) |
+| `tests/golden.yx`, `tests/scenes.yx` | 15 scenes against `tests/golden/*.png`, tolerance 0 |
+| `tests/png.yx` | round trips, the fixtures of another encoder, every color type and bit depth |
+| `tests/hostile.yx` | a negative test for every cap; truncated, corrupted and malicious PNG and zlib data; a decompression bomb |
+| `tests/fuzz.yx` | deterministic fuzzing with a fixed seed |
+
+## Golden images
+
+A golden is a PNG written by Yolk and reviewed by a person. The test renders the scene and compares it with
+`diff` at tolerance 0; any differing pixel fails and the message names the first one.
+
+To add or change a golden, update it explicitly, then **look at the images** and review the diff of the files:
+
+```sh
+YOLK_UPDATE_GOLDENS=1 yerux test tests/golden.yx
+```
+
+`check.sh` never sets that variable, so a golden can only change on purpose.
+
+## Fixtures
+
+`tests/fixtures/*.png` are written by `tools/make_fixtures.py` with Python's zlib, not by Yolk: dynamic Huffman
+blocks, all five row filters, 1, 2, 4, 8 and 16 bit samples, palettes with transparency, a color key, an ancillary
+chunk, a stored block, an interlaced file (refused) and a decompression bomb (48 MiB of zeros in 48 KB, refused at the
+size the header promises). Regenerate with `python3 tools/make_fixtures.py tests/fixtures`.
+
+## Fuzzing
+
+`tests/fuzz.yx` uses a generator of its own with a fixed seed, so a failure is the same failure every run. It draws
+random rectangles, lines, saves and restores with coordinates up to the largest integer, checks that pixels outside the
+clip are untouched and that every pixel is a valid premultiplied color, and mutates valid PNG and zlib data
+thousands of times: the answer is `Ok` with a valid result or `Err`, never a panic.

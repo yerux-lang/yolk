@@ -1,0 +1,78 @@
+// The phase 1 performance spike: fill, encode and decode a 1024x768 surface. Run with `yerux run src/main.yx`.
+import yolk.canvas
+import yolk.codec_png
+import yolk.color
+import yolk.geom
+import yolk.paint
+import yolk.surface
+import std.time
+
+fn ms(from: Int, to: Int) -> Int { return (to - from) / 1000000 }
+
+fn scene(s: surface.Surface) -> surface.Surface {
+  var c = canvas.canvas(move s)
+  c.clear(color.rgb(250, 250, 245))
+  for i in 0..24 {
+    let r = geom.rect(i * 40, i * 30, i * 40 + 120, i * 30 + 90)
+    c.draw_rect(r, paint.paint(color.rgba(i * 10, 255 - i * 10, 128, 200)))
+  }
+  for i in 0..40 {
+    c.draw_line(0, i * 19, 1023, 767 - i * 19, paint.paint(color.rgb(20, 20, i * 6)).with_width(3))
+  }
+  return c.into_surface()
+}
+
+fn main() {
+  var t = time.monotonic_ns()
+  var s = surface.surface(1024, 768).unwrap()
+  let alloc_ms = ms(t, time.monotonic_ns())
+  t = time.monotonic_ns()
+  var c = canvas.canvas(move s)
+  c.draw_rect(geom.rect(0, 0, 1024, 768), paint.paint(color.rgb(30, 90, 200)))
+  let fill_opaque = ms(t, time.monotonic_ns())
+  t = time.monotonic_ns()
+  c.draw_rect(geom.rect(0, 0, 1024, 768), paint.paint(color.rgba(255, 128, 0, 128)))
+  let fill_blend = ms(t, time.monotonic_ns())
+  let flat = c.into_surface()
+  t = time.monotonic_ns()
+  let flat_png = codec_png.encode(flat).unwrap()
+  let enc_flat = ms(t, time.monotonic_ns())
+  t = time.monotonic_ns()
+  let flat_back = codec_png.decode(flat_png).unwrap()
+  let dec_flat = ms(t, time.monotonic_ns())
+  print("flat png bytes {flat_png.len()} same {flat_back.pixels.len() == flat.pixels.len()}")
+  t = time.monotonic_ns()
+  let busy = scene(surface.surface(1024, 768).unwrap())
+  let scene_ms = ms(t, time.monotonic_ns())
+  t = time.monotonic_ns()
+  let busy_png = codec_png.encode(busy).unwrap()
+  let enc_busy = ms(t, time.monotonic_ns())
+  t = time.monotonic_ns()
+  let busy_back = codec_png.decode(busy_png).unwrap()
+  let dec_busy = ms(t, time.monotonic_ns())
+  print("scene png bytes {busy_png.len()} same {busy_back.pixels.len() == busy.pixels.len()}")
+  // noise: the worst case for the encoder (nothing to compress)
+  var noisy = surface.surface(1024, 768).unwrap()
+  var seed = 12345
+  for i in 0..noisy.pixels.len() {
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    noisy.pixels.set(i, (seed / 65536 % 256).to_uint8())
+  }
+  // make the noise a valid premultiplied surface: opaque
+  for i in 0..1024 * 768 { noisy.pixels.set(i * 4 + 3, 255u8) }
+  t = time.monotonic_ns()
+  let noisy_png = codec_png.encode(noisy).unwrap()
+  let enc_noisy = ms(t, time.monotonic_ns())
+  t = time.monotonic_ns()
+  let noisy_back = codec_png.decode(noisy_png).unwrap()
+  let dec_noisy = ms(t, time.monotonic_ns())
+  print("noise png bytes {noisy_png.len()} same {noisy_back.pixels.len() == noisy.pixels.len()}")
+  print("surface 1024x768")
+  print("  allocate           {alloc_ms} ms")
+  print("  fill opaque        {fill_opaque} ms")
+  print("  fill blended       {fill_blend} ms")
+  print("  draw scene         {scene_ms} ms")
+  print("  flat    encode {enc_flat} ms   decode {dec_flat} ms")
+  print("  scene   encode {enc_busy} ms   decode {dec_busy} ms")
+  print("  noise   encode {enc_noisy} ms   decode {dec_noisy} ms")
+}

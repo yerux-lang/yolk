@@ -1,0 +1,28 @@
+// Draw a small scene and write it as a PNG. `yerux run src/main.yx [OUT.png]`
+import yolk
+import std.env
+
+fn scene() -> yolk.Surface {
+  var c = yolk.canvas(yolk.new_surface(96, 64).unwrap())
+  c.clear(yolk.hex(0xF4F1EA))
+  c.draw_rect(yolk.rect(8, 8, 56, 40), yolk.paint(yolk.rgb(200, 60, 50)))
+  c.draw_rect(yolk.rect(36, 24, 88, 56), yolk.paint(yolk.rgba(40, 110, 200, 160)))
+  c.draw_line(4, 60, 92, 4, yolk.paint(yolk.black()).with_width(3))
+  return c.into_surface()
+}
+
+fn main() {
+  let image = scene()
+  let args = env.args()
+  if args.len() > 1 {
+    match yolk.save_png(args.at(1), image) {
+      Ok(n) => { print("wrote {n} bytes to {args.at(1)}") }
+      Err(e) => { print("could not write: {e}") }
+    }
+    return
+  }
+  match yolk.to_png(image) {
+    Ok(png) => { print("encoded {image.width}x{image.height} into {png.len()} bytes") }
+    Err(e) => { print("could not encode: {e}") }
+  }
+}

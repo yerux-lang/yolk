@@ -1,0 +1,119 @@
+blend: BlendMode.Clear
+blend: BlendMode.DstIn
+blend: BlendMode.DstOut
+blend: BlendMode.Src
+blend: BlendMode.SrcOver
+blend: enum BlendMode
+blend: fn blend_channel(mode: BlendMode, s: Int, sa: Int, d: Int) -> Int
+canvas: Canvas.fn clear(mut self, c: view color.Color)
+canvas: Canvas.fn clip_bounds(view self) -> geom.Rect
+canvas: Canvas.fn clip_rect(mut self, r: view geom.Rect)
+canvas: Canvas.fn draw_line(mut self, x0: Int, y0: Int, x1: Int, y1: Int, p: view paint.Paint)
+canvas: Canvas.fn draw_rect(mut self, r: view geom.Rect, p: view paint.Paint)
+canvas: Canvas.fn height(view self) -> Int
+canvas: Canvas.fn into_surface(self) -> surface.Surface
+canvas: Canvas.fn pixel(view self, x: Int, y: Int) -> Option<color.Color>
+canvas: Canvas.fn restore(mut self) -> Bool
+canvas: Canvas.fn save(mut self) -> Result<Int, String>
+canvas: Canvas.fn save_depth(view self) -> Int
+canvas: Canvas.fn snapshot(view self) -> surface.Surface
+canvas: Canvas.fn translate(mut self, dx: Int, dy: Int)
+canvas: Canvas.fn width(view self) -> Int
+canvas: fn canvas(target: surface.Surface) -> Canvas
+canvas: struct Canvas
+codec_png: fn decode(bytes: view [UInt8]) -> Result<surface.Surface, String>
+codec_png: fn encode(s: view surface.Surface) -> Result<List<UInt8>, String>
+codec_png: fn info(bytes: view [UInt8]) -> Result<PngInfo, String>
+codec_png: fn load(path: view String) -> Result<surface.Surface, String>
+codec_png: fn save(path: view String, s: view surface.Surface) -> Result<Int, String>
+codec_png: struct PngInfo
+color: fn black() -> Color
+color: fn div255(x: Int) -> Int
+color: fn hex(value: Int) -> Color
+color: fn premultiply(c: view Color) -> Color
+color: fn rgb(r: Int, g: Int, b: Int) -> Color
+color: fn rgba(r: Int, g: Int, b: Int, a: Int) -> Color
+color: fn transparent() -> Color
+color: fn unpremultiply(c: view Color) -> Color
+color: fn white() -> Color
+color: struct Color
+diff: DiffReport.fn describe(view self) -> String
+diff: DiffReport.fn is_match(view self) -> Bool
+diff: fn diff(a: view surface.Surface, b: view surface.Surface, tolerance: Int) -> DiffReport
+diff: struct DiffReport
+geom: Matrix.fn apply(view self, p: view Point) -> Point
+geom: Matrix.fn concat(view self, other: view Matrix) -> Matrix
+geom: Matrix.fn is_identity(view self) -> Bool
+geom: Rect.fn contains(view self, x: Int, y: Int) -> Bool
+geom: Rect.fn height(view self) -> Int
+geom: Rect.fn intersect(view self, other: view Rect) -> Rect
+geom: Rect.fn is_empty(view self) -> Bool
+geom: Rect.fn offset(view self, dx: Int, dy: Int) -> Rect
+geom: Rect.fn union(view self, other: view Rect) -> Rect
+geom: Rect.fn width(view self) -> Int
+geom: const FIXED_LIMIT: Int
+geom: const FIXED_ONE: Int
+geom: const UNIT16: Int
+geom: fn clamp_coord(v: Int) -> Int
+geom: fn fixed_ceil(v: Int) -> Int
+geom: fn fixed_div(a: Int, b: Int) -> Result<Int, String>
+geom: fn fixed_floor(v: Int) -> Int
+geom: fn fixed_mul(a: Int, b: Int) -> Int
+geom: fn fixed_round(v: Int) -> Int
+geom: fn identity() -> Matrix
+geom: fn rect(left: Int, top: Int, right: Int, bottom: Int) -> Rect
+geom: fn rect_xywh(x: Int, y: Int, width: Int, height: Int) -> Rect
+geom: fn scale(sx: Int, sy: Int) -> Matrix
+geom: fn to_fixed(px: Int) -> Int
+geom: fn translate(x: Int, y: Int) -> Matrix
+geom: struct Matrix
+geom: struct Point
+geom: struct Rect
+limits: const MAX_COORD: Int
+limits: const MAX_DECODED_PIXELS: Int
+limits: const MAX_FLATTENED_EDGES: Int
+limits: const MAX_FONT_BYTES: Int
+limits: const MAX_GLYPH_CACHE_BYTES: Int
+limits: const MAX_GLYPH_PIXELS: Int
+limits: const MAX_GRADIENT_STOPS: Int
+limits: const MAX_INFLATED_BYTES: Int
+limits: const MAX_LINE_WIDTH: Int
+limits: const MAX_PATH_POINTS: Int
+limits: const MAX_PATH_VERBS: Int
+limits: const MAX_PNG_BYTES: Int
+limits: const MAX_SAVE_DEPTH: Int
+limits: const MAX_SURFACE_PIXELS: Int
+limits: const MAX_SURFACE_SIDE: Int
+paint: Paint.fn with_blend(view self, mode: blend.BlendMode) -> Paint
+paint: Paint.fn with_width(view self, width: Int) -> Paint
+paint: fn paint(c: color.Color) -> Paint
+paint: struct Paint
+surface: Surface.fn blend_rect(mut self, area: view geom.Rect, src: view color.Color, mode: blend.BlendMode)
+surface: Surface.fn bounds(view self) -> geom.Rect
+surface: Surface.fn clear(mut self, c: view color.Color)
+surface: Surface.fn pixel(view self, x: Int, y: Int) -> Option<color.Color>
+surface: Surface.fn set_stored(mut self, x: Int, y: Int, c: view color.Color) -> Bool
+surface: Surface.fn stored(view self, x: Int, y: Int) -> Option<color.Color>
+surface: fn surface(width: Int, height: Int) -> Result<Surface, String>
+surface: struct Surface
+yolk: fn black() -> Color
+yolk: fn canvas(target: Surface) -> Canvas
+yolk: fn diff(a: view Surface, b: view Surface, tolerance: Int) -> DiffReport
+yolk: fn from_png(bytes: view [UInt8]) -> Result<Surface, String>
+yolk: fn hex(value: Int) -> Color
+yolk: fn load_png(path: view String) -> Result<Surface, String>
+yolk: fn new_surface(width: Int, height: Int) -> Result<Surface, String>
+yolk: fn paint(c: Color) -> Paint
+yolk: fn rect(left: Int, top: Int, right: Int, bottom: Int) -> Rect
+yolk: fn rgb(r: Int, g: Int, b: Int) -> Color
+yolk: fn rgba(r: Int, g: Int, b: Int, a: Int) -> Color
+yolk: fn save_png(path: view String, s: view Surface) -> Result<Int, String>
+yolk: fn to_png(s: view Surface) -> Result<List<UInt8>, String>
+yolk: fn transparent() -> Color
+yolk: fn version() -> String
+yolk: fn white() -> Color
+zlib: fn adler32(data: view [UInt8]) -> Int
+zlib: fn deflate(data: view [UInt8]) -> List<UInt8>
+zlib: fn deflate_zlib(data: view [UInt8]) -> List<UInt8>
+zlib: fn inflate(data: view [UInt8], start: Int, max_out: Int) -> Result<(List<UInt8>, Int), String>
+zlib: fn inflate_zlib(data: view [UInt8], max_out: Int) -> Result<List<UInt8>, String>

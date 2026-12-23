@@ -1,0 +1,15 @@
+import yolk
+
+fn scene() -> yolk.Surface {
+  var c = yolk.canvas(yolk.new_surface(8, 8).unwrap())
+  c.clear(yolk.white())
+  c.draw_rect(yolk.rect(2, 2, 6, 6), yolk.paint(yolk.rgb(255, 0, 0)))
+  return c.into_surface()
+}
+
+test "the scene survives a PNG round trip" {
+  let image = scene()
+  let back = yolk.from_png(yolk.to_png(image).unwrap()).unwrap()
+  assert(yolk.diff(image, back, 0).is_match())
+  assert(back.pixel(3, 3).unwrap().r == 255 && back.pixel(3, 3).unwrap().g == 0)
+}
