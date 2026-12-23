@@ -1,0 +1,19 @@
+// Every scene compared with its golden PNG, pixel by pixel, tolerance 0. Update flow, after reviewing the images:
+//   YOLK_UPDATE_GOLDENS=1 yerux test tests/golden.yx
+import scenes
+
+test "golden solid" { scenes.check_golden("solid", scenes.scene_solid()) }
+test "golden rects" { scenes.check_golden("rects", scenes.scene_rects()) }
+test "golden translucent" { scenes.check_golden("translucent", scenes.scene_translucent()) }
+test "golden clipped edges" { scenes.check_golden("clipped_edges", scenes.scene_clipped_edges()) }
+test "golden nested clip" { scenes.check_golden("nested_clip", scenes.scene_nested_clip()) }
+test "golden save restore" { scenes.check_golden("save_restore", scenes.scene_save_restore()) }
+test "golden lines axis" { scenes.check_golden("lines_axis", scenes.scene_lines_axis()) }
+test "golden lines octants" { scenes.check_golden("lines_octants", scenes.scene_lines_octants()) }
+test "golden lines thick" { scenes.check_golden("lines_thick", scenes.scene_lines_thick()) }
+test "golden thick translucent" { scenes.check_golden("thick_translucent", scenes.scene_thick_translucent()) }
+test "golden blend modes" { scenes.check_golden("blend_modes", scenes.scene_blend_modes()) }
+test "golden checker" { scenes.check_golden("checker", scenes.scene_checker()) }
+test "golden ramp" { scenes.check_golden("ramp", scenes.scene_ramp()) }
+test "golden alpha over checker" { scenes.check_golden("alpha_over_checker", scenes.scene_alpha_over_checker()) }
+test "golden far lines" { scenes.check_golden("far_lines", scenes.scene_far_lines()) }

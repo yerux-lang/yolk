@@ -1,0 +1,78 @@
+// Helpers that assemble PNG files byte by byte, so tests can build valid and invalid ones.
+import std.hash
+import zlib
+
+pub fn be32(out: mut List<UInt8>, v: Int) {
+  out.push((v / 16777216 % 256).to_uint8())
+  out.push((v / 65536 % 256).to_uint8())
+  out.push((v / 256 % 256).to_uint8())
+  out.push((v % 256).to_uint8())
+}
+
+pub fn text(s: view String) -> List<UInt8> {
+  var out = List<UInt8>.new()
+  for i in 0..s.len() { out.push(s.byte(i).to_uint8()) }
+  return move out
+}
+
+pub fn bytes(values: view [Int]) -> List<UInt8> {
+  var out = List<UInt8>.new()
+  for i in 0..values.len() { out.push(values.at(i).to_uint8()) }
+  return move out
+}
+
+pub fn append(out: mut List<UInt8>, more: view List<UInt8>) {
+  for i in 0..more.len() { out.push(more.at(i)) }
+}
+
+/// A chunk with a correct length and CRC.
+pub fn chunk(kind: view String, data: view List<UInt8>) -> List<UInt8> {
+  var out = List<UInt8>.new()
+  be32(out, data.len())
+  var body = text(kind)
+  append(body, data)
+  append(out, body)
+  be32(out, hash.crc32_bytes(body))
+  return move out
+}
+
+/// A chunk whose CRC field is wrong.
+pub fn chunk_bad_crc(kind: view String, data: view List<UInt8>) -> List<UInt8> {
+  var out = chunk(kind, data)
+  let last = out.len() - 1
+  out.set(last, ((out.at(last).to_int() + 1) % 256).to_uint8())
+  return move out
+}
+
+pub fn signature() -> List<UInt8> { return bytes([137, 80, 78, 71, 13, 10, 26, 10]) }
+
+pub fn ihdr_data(w: Int, h: Int, depth: Int, ctype: Int, interlace: Int) -> List<UInt8> {
+  var d = List<UInt8>.new()
+  be32(d, w)
+  be32(d, h)
+  for v in [depth, ctype, 0, 0, interlace] { d.push(v.to_uint8()) }
+  return move d
+}
+
+pub fn ihdr(w: Int, h: Int, depth: Int, ctype: Int) -> List<UInt8> {
+  return chunk("IHDR", ihdr_data(w, h, depth, ctype, 0))
+}
+
+/// The zlib stream of `raw`, as Yolk itself writes it.
+pub fn z(raw: view List<UInt8>) -> List<UInt8> { return zlib.deflate_zlib(raw) }
+
+/// A 1x1 gray image, raw row `[0, 77]`, as a list of chunks assembled in order.
+pub fn assemble(parts: view List<List<UInt8>>) -> List<UInt8> {
+  var out = signature()
+  for i in 0..parts.len() { append(out, parts.at(i)) }
+  return move out
+}
+
+/// A valid 2x2 8-bit gray image.
+pub fn small_gray() -> List<UInt8> {
+  var parts = List<List<UInt8>>.new()
+  parts.push(ihdr(2, 2, 8, 0))
+  parts.push(chunk("IDAT", z(bytes([0, 10, 20, 0, 30, 40]))))
+  parts.push(chunk("IEND", List<UInt8>.new()))
+  return assemble(parts)
+}

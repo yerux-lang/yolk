@@ -1,0 +1,189 @@
+// Deterministic fuzzing: a fixed seed and a generator of our own, so a failure is the same failure every run.
+// Nothing here may panic, overflow or draw outside the clip; decoders may only answer Ok with a valid surface or Err.
+import canvas
+import codec_png
+import color
+import geom
+import limits
+import paint
+import pngkit
+import surface
+import zlib
+
+struct Rng { state: Int }
+
+impl Rng {
+  // a 31-bit linear congruential generator; the product stays far below the Int limit
+  fn next(mut self) -> Int {
+    self.state = (self.state * 1103515245 + 12345) % 2147483648
+    return self.state / 8
+  }
+  fn below(mut self, n: Int) -> Int { return self.next() % n }
+  fn range(mut self, lo: Int, hi: Int) -> Int { return lo + self.below(hi - lo + 1) }
+  // mostly small values, sometimes absurd ones
+  fn coord(mut self) -> Int {
+    let k = self.below(20)
+    if k == 0 { return 9223372036854775807 }
+    if k == 1 { return -9223372036854775807 }
+    if k == 2 { return self.range(-5000000, 5000000) }
+    return self.range(-20, 60)
+  }
+}
+
+fn valid(s: view surface.Surface) -> Bool {
+  if s.pixels.len() != s.width * s.height * 4 { return false }
+  for i in 0..s.width * s.height {
+    let a = s.pixels.at(i * 4 + 3).to_int()
+    for k in 0..3 { if s.pixels.at(i * 4 + k).to_int() > a { return false } }
+  }
+  return true
+}
+
+test "random drawing calls, saves and restores keep the surface valid" {
+  var rng = Rng { state: 20261222 }
+  for round in 0..300 {
+    var c = canvas.canvas(surface.surface(40, 30).unwrap())
+    c.clear(color.rgb(rng.below(256), rng.below(256), rng.below(256)))
+    let before = c.snapshot()
+    c.translate(rng.range(-10, 10), rng.range(-10, 10))
+    c.clip_rect(geom.rect(rng.range(0, 20), rng.range(0, 15), rng.range(10, 45), rng.range(8, 35)))
+    for _ in 0..12 {
+      let op = rng.below(5)
+      let col = color.rgba(rng.below(256), rng.below(256), rng.below(256), rng.below(256))
+      var p = paint.paint(col).with_width(rng.range(0, 12))
+      if rng.below(6) == 0 { p = p.with_width(rng.coord()) }
+      if op == 0 {
+        c.draw_rect(geom.rect(rng.coord(), rng.coord(), rng.coord(), rng.coord()), p)
+      } else if op == 1 {
+        c.draw_line(rng.coord(), rng.coord(), rng.coord(), rng.coord(), p)
+      } else if op == 2 {
+        let _ = c.save()
+        c.translate(rng.coord(), rng.coord())
+      } else if op == 3 {
+        let _ = c.restore()
+      } else {
+        c.clip_rect(geom.rect(rng.coord(), rng.coord(), rng.coord(), rng.coord()))
+      }
+    }
+    let after = c.into_surface()
+    assert(valid(after))
+    assert(after.width == 40 && before.width == 40)
+  }
+}
+
+test "pixels outside the clip are never touched" {
+  var rng = Rng { state: 777 }
+  for round in 0..200 {
+    var c = canvas.canvas(surface.surface(40, 30).unwrap())
+    c.clear(color.rgb(10, 20, 30))
+    let before = c.snapshot()
+    let l = rng.range(0, 30)
+    let t = rng.range(0, 20)
+    c.clip_rect(geom.rect(l, t, l + rng.range(0, 15), t + rng.range(0, 12)))
+    let clip = c.clip_bounds()
+    for _ in 0..10 {
+      let p = paint.paint(color.rgba(rng.below(256), rng.below(256), rng.below(256), rng.below(256))).with_width(rng.range(1, 9))
+      if rng.below(2) == 0 {
+        c.draw_rect(geom.rect(rng.coord(), rng.coord(), rng.coord(), rng.coord()), p)
+      } else {
+        c.draw_line(rng.coord(), rng.coord(), rng.coord(), rng.coord(), p)
+      }
+    }
+    let after = c.into_surface()
+    assert(valid(after))
+    for y in 0..30 {
+      for x in 0..40 {
+        if !clip.contains(x, y) {
+          for k in 0..4 {
+            assert(after.pixels.at((y * 40 + x) * 4 + k) == before.pixels.at((y * 40 + x) * 4 + k))
+          }
+        }
+      }
+    }
+  }
+}
+
+fn mutate(rng: mut Rng, good: view List<UInt8>) -> List<UInt8> {
+  var bad = List<UInt8>.new()
+  var keep = good.len()
+  if rng.below(4) == 0 { keep = rng.below(good.len() + 1) }
+  for i in 0..keep { bad.push(good.at(i)) }
+  if rng.below(8) == 0 { for _ in 0..rng.range(1, 40) { bad.push(rng.below(256).to_uint8()) } }
+  if !bad.is_empty() {
+    for _ in 0..rng.range(0, 4) {
+      let at = rng.below(bad.len())
+      bad.set(at, rng.below(256).to_uint8())
+    }
+  }
+  return move bad
+}
+
+test "mutated PNG files either decode to a valid surface or are refused" {
+  var rng = Rng { state: 424242 }
+  var s = surface.surface(12, 9).unwrap()
+  for i in 0..12 * 9 {
+    let a = (i * 31) % 256
+    assert(s.set_stored(i % 12, i / 12, color.premultiply(color.rgba(i * 7 % 256, i * 13 % 256, i * 29 % 256, a))))
+  }
+  let good = codec_png.encode(s).unwrap()
+  var refused = 0
+  var accepted = 0
+  for _ in 0..1500 {
+    let bad = mutate(rng, good)
+    match codec_png.decode(bad) {
+      Ok(out) => {
+        accepted = accepted + 1
+        assert(valid(out))
+        assert(out.width <= limits.MAX_SURFACE_SIDE && out.height <= limits.MAX_SURFACE_SIDE)
+      }
+      Err(e) => { refused = refused + 1 }
+    }
+  }
+  assert(refused > 1000)
+}
+
+test "random bytes never crash the inflater and respect the output cap" {
+  var rng = Rng { state: 31337 }
+  for _ in 0..3000 {
+    var data = List<UInt8>.new()
+    for _ in 0..rng.range(0, 60) { data.push(rng.below(256).to_uint8()) }
+    match zlib.inflate(data, 0, 4096) {
+      Ok(r) => {
+        let (out, end) = move r
+        assert(out.len() <= 4096 && end <= data.len())
+      }
+      Err(e) => { }
+    }
+  }
+}
+
+test "mutated zlib streams are refused or inflate within the cap" {
+  var rng = Rng { state: 9001 }
+  var plain = List<UInt8>.new()
+  for i in 0..600 { plain.push(((i * i + i / 7) % 97).to_uint8()) }
+  let good = zlib.deflate_zlib(plain)
+  for _ in 0..2000 {
+    let bad = mutate(rng, good)
+    match zlib.inflate_zlib(bad, 1000) {
+      Ok(out) => { assert(out.len() <= 1000) }
+      Err(e) => { }
+    }
+  }
+}
+
+test "random dynamic-Huffman headers never panic" {
+  var rng = Rng { state: 5150 }
+  for _ in 0..3000 {
+    // a block header of type 2 followed by random bytes
+    var data = List<UInt8>.new()
+    data.push((5 + rng.below(8) * 8).to_uint8())
+    for _ in 0..rng.range(1, 80) { data.push(rng.below(256).to_uint8()) }
+    match zlib.inflate(data, 0, 2000) {
+      Ok(r) => {
+        let (out, end) = move r
+        assert(out.len() <= 2000)
+      }
+      Err(e) => { }
+    }
+  }
+}

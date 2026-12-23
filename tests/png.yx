@@ -1,0 +1,174 @@
+// PNG: round trips of our own files, and files written by another encoder (tests/fixtures, made by
+// tools/make_fixtures.py) covering every color type, bit depth, row filter and block kind the decoder reads.
+import codec_png
+import color
+import diff
+import pngkit
+import surface
+import yolk
+import zlib
+import std.fs
+
+fn fixture(name: view String) -> Result<surface.Surface, String> {
+  return codec_png.load("tests/fixtures/{name}.png")
+}
+
+fn px(s: view surface.Surface, x: Int, y: Int) -> color.Color { return s.stored(x, y).unwrap() }
+
+fn same(c: view color.Color, r: Int, g: Int, b: Int, a: Int) -> Bool {
+  return c.r == r && c.g == g && c.b == b && c.a == a
+}
+
+// a surface whose pixels cover every alpha with valid premultiplied values
+fn pattern(w: Int, h: Int) -> surface.Surface {
+  var s = surface.surface(w, h).unwrap()
+  for y in 0..h {
+    for x in 0..w {
+      let a = (x * 37 + y * 11) % 256
+      let straight = color.rgba((x * 13) % 256, (y * 29 + x) % 256, (x * y) % 256, a)
+      assert(s.set_stored(x, y, color.premultiply(straight)))
+    }
+  }
+  return move s
+}
+
+test "a surface survives encode and decode exactly" {
+  for size in [(1, 1), (2, 3), (17, 9), (64, 48), (3, 40)] {
+    let (w, h) = size
+    let s = pattern(w, h)
+    let png = codec_png.encode(s).unwrap()
+    let back = codec_png.decode(png).unwrap()
+    assert(diff.diff(s, back, 0).is_match())
+    // and the second encoding is byte for byte the first
+    let again = codec_png.encode(back).unwrap()
+    assert(again.len() == png.len())
+    for i in 0..png.len() { assert(again.at(i) == png.at(i)) }
+  }
+}
+
+test "encoding is deterministic and starts with the PNG signature" {
+  let s = pattern(20, 20)
+  let a = codec_png.encode(s).unwrap()
+  let b = codec_png.encode(s).unwrap()
+  assert(a.len() == b.len())
+  for i in 0..a.len() { assert(a.at(i) == b.at(i)) }
+  assert(a.at(0).to_int() == 137 && a.at(1).to_int() == 80 && a.at(2).to_int() == 78 && a.at(3).to_int() == 71)
+}
+
+test "noise that cannot be compressed still round trips" {
+  var s = surface.surface(48, 48).unwrap()
+  var seed = 7
+  for i in 0..48 * 48 {
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    let v = seed / 256 % 256
+    assert(s.set_stored(i % 48, i / 48, color.Color { r: v, g: seed / 65536 % 256, b: seed / 16 % 256, a: 255 }))
+  }
+  let png = codec_png.encode(s).unwrap()
+  assert(diff.diff(s, codec_png.decode(png).unwrap(), 0).is_match())
+}
+
+test "a large flat surface compresses by more than a hundred to one" {
+  var s = surface.surface(512, 512).unwrap()
+  s.clear(color.rgb(1, 2, 3))
+  let png = codec_png.encode(s).unwrap()
+  assert(png.len() < 8000)
+  assert(diff.diff(s, codec_png.decode(png).unwrap(), 0).is_match())
+}
+
+test "save and load go through a file" {
+  let s = pattern(9, 7)
+  let path = "/tmp/yolk-test-roundtrip-{s.width}.png"
+  let n = codec_png.save(path, s).unwrap()
+  assert(n > 60)
+  let back = codec_png.load(path).unwrap()
+  assert(diff.diff(s, back, 0).is_match())
+  let _ = fs.remove_file(path)
+  assert(codec_png.load("/tmp/yolk-does-not-exist.png").is_err())
+}
+
+test "info reads only the header" {
+  let png = codec_png.encode(pattern(11, 5)).unwrap()
+  let i = codec_png.info(png).unwrap()
+  assert(i.width == 11 && i.height == 5 && i.bit_depth == 8 && i.color_type == 6)
+}
+
+test "the other encoder's RGBA file with all filters and dynamic blocks decodes" {
+  let s = fixture("rgba_filters").unwrap()
+  assert(s.width == 64 && s.height == 48)
+  for y in 0..48 {
+    for x in 0..64 {
+      let want = color.premultiply(color.rgba((x * 5 + y * 3) % 256, (x * y) % 256, (x * 7 + y * 11) % 256, 255 - (x + y) % 64))
+      let got = px(s, x, y)
+      assert(same(got, want.r, want.g, want.b, want.a))
+    }
+  }
+}
+
+test "grayscale files of every bit depth decode" {
+  let g1 = fixture("gray1").unwrap()
+  assert(same(px(g1, 0, 0), 255, 255, 255, 255) && same(px(g1, 1, 0), 0, 0, 0, 255) && same(px(g1, 2, 0), 255, 255, 255, 255))
+  assert(same(px(g1, 3, 0), 255, 255, 255, 255) && same(px(g1, 4, 0), 0, 0, 0, 255) && same(px(g1, 7, 0), 0, 0, 0, 255))
+  let g2 = fixture("gray2").unwrap()
+  assert(px(g2, 0, 0).r == 0 && px(g2, 1, 0).r == 85 && px(g2, 2, 0).r == 170 && px(g2, 3, 0).r == 255)
+  let g4 = fixture("gray4").unwrap()
+  assert(px(g4, 0, 0).r == 255 && px(g4, 1, 0).r == 85)
+  let g8 = fixture("gray8").unwrap()
+  assert(px(g8, 0, 0).g == 0 && px(g8, 1, 0).g == 128 && px(g8, 2, 0).g == 255)
+  let g16 = fixture("gray16").unwrap()
+  assert(px(g16, 0, 0).r == 0 && px(g16, 1, 0).r == 128)
+  let ga = fixture("gray_alpha8").unwrap()
+  assert(same(px(ga, 0, 0), color.div255(100 * 128), color.div255(100 * 128), color.div255(100 * 128), 128))
+  assert(same(px(ga, 1, 0), 200, 200, 200, 255))
+}
+
+test "color files, color keys and palettes decode" {
+  let key = fixture("rgb8_key").unwrap()
+  assert(same(px(key, 0, 0), 10, 20, 30, 255))
+  assert(same(px(key, 1, 0), 0, 0, 0, 0))
+  let deep = fixture("rgb16").unwrap()
+  assert(same(px(deep, 0, 0), 255, 128, 0, 255))
+  let pal = fixture("palette2").unwrap()
+  assert(same(px(pal, 0, 0), 255, 0, 0, 255))
+  assert(same(px(pal, 1, 0), color.div255(255 * 128) * 0, color.div255(255 * 128), 0, 128))
+  assert(same(px(pal, 2, 0), 0, 0, 255, 255) && same(px(pal, 3, 0), 255, 255, 255, 255))
+  let big = fixture("palette8").unwrap()
+  assert(same(px(big, 0, 0), 0, 255, 0, 255))
+}
+
+test "ancillary chunks and stored deflate blocks are read" {
+  let s = fixture("stored_block").unwrap()
+  assert(s.width == 2 && s.height == 1)
+  assert(px(s, 0, 0).r == 40 && px(s, 1, 0).r == 200)
+}
+
+test "interlaced files are refused with a clear message" {
+  let e = fixture("interlaced")
+  assert(e.is_err())
+  assert(e.err().unwrap().contains("interlaced"))
+}
+
+test "deflate and inflate agree on repetitive, short and empty data" {
+  var cases = List<List<UInt8>>.new()
+  cases.push(List<UInt8>.new())
+  cases.push(pngkit.bytes([7]))
+  var zeros = List<UInt8>.new()
+  for _ in 0..70000 { zeros.push(0u8) }
+  cases.push(move zeros)
+  var cycle = List<UInt8>.new()
+  for i in 0..9000 { cycle.push(((i * i) % 251).to_uint8()) }
+  cases.push(move cycle)
+  for i in 0..cases.len() {
+    let packed = zlib.deflate_zlib(cases.at(i))
+    let back = zlib.inflate_zlib(packed, 100000).unwrap()
+    assert(back.len() == cases.at(i).len())
+    for k in 0..back.len() { assert(back.at(k) == cases.at(i).at(k)) }
+  }
+  assert(zlib.adler32(pngkit.text("Wikipedia")) == 300286872)
+}
+
+test "the facade round trips too" {
+  let s = pattern(5, 5)
+  let back = yolk.from_png(yolk.to_png(s).unwrap()).unwrap()
+  assert(yolk.diff(s, back, 0).is_match())
+  assert(yolk.version().len() > 0)
+}

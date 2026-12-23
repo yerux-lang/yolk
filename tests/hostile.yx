@@ -1,0 +1,352 @@
+// Negative tests: one per limit in limits.yx, and the hostile PNG corpus. Every case must be an Err, never a panic.
+import canvas
+import codec_png
+import color
+import geom
+import limits
+import paint
+import pngkit
+import surface
+import zlib
+
+fn expect_err(r: Result<surface.Surface, String>, word: view String) {
+  match r {
+    Ok(s) => { assert(false) }
+    Err(e) => {
+      if !e.contains(word) { print("wanted '{word}' in: {e}") }
+      assert(e.contains(word))
+    }
+  }
+}
+
+fn gray_png(parts: view List<List<UInt8>>) -> List<UInt8> { return pngkit.assemble(parts) }
+
+fn end() -> List<UInt8> { return pngkit.chunk("IEND", List<UInt8>.new()) }
+
+fn idat_gray2x2() -> List<UInt8> {
+  return pngkit.chunk("IDAT", pngkit.z(pngkit.bytes([0, 10, 20, 0, 30, 40])))
+}
+
+// ---- surface limits -------------------------------------------------------------------------------------------
+
+test "surface sides below one are refused" {
+  assert(surface.surface(0, 5).is_err() && surface.surface(5, 0).is_err() && surface.surface(-3, 4).is_err())
+}
+
+test "a surface side above the cap is refused without reserving memory" {
+  assert(surface.surface(limits.MAX_SURFACE_SIDE + 1, 1).is_err())
+  assert(surface.surface(1, limits.MAX_SURFACE_SIDE + 1).is_err())
+  assert(surface.surface(9223372036854775807, 9223372036854775807).is_err())
+}
+
+test "a surface above the pixel cap is refused" {
+  assert(surface.surface(limits.MAX_SURFACE_SIDE, limits.MAX_SURFACE_SIDE).is_err())
+  assert(surface.surface(limits.MAX_SURFACE_SIDE, limits.MAX_SURFACE_SIDE / 2 + 1).is_err())
+  assert(surface.surface(limits.MAX_SURFACE_SIDE, 1).is_ok())
+}
+
+test "the caps are the documented ones" {
+  assert(limits.MAX_SURFACE_SIDE * limits.MAX_SURFACE_SIDE > limits.MAX_SURFACE_PIXELS)
+  assert(limits.MAX_SURFACE_PIXELS == 33554432 && limits.MAX_DECODED_PIXELS == 33554432)
+  assert(limits.MAX_SAVE_DEPTH == 64)
+  // the largest image the pixel cap allows is 16-bit RGBA: 8 bytes a pixel plus one filter byte per row
+  assert(limits.MAX_INFLATED_BYTES == limits.MAX_DECODED_PIXELS * 8 + limits.MAX_SURFACE_SIDE)
+}
+
+test "a surface with a corrupted buffer cannot be encoded" {
+  var s = surface.surface(4, 4).unwrap()
+  s.pixels.pop()
+  assert(codec_png.encode(s).is_err())
+  var wide = surface.surface(4, 4).unwrap()
+  wide.width = limits.MAX_SURFACE_SIDE + 1
+  assert(codec_png.encode(wide).is_err())
+}
+
+test "set_stored refuses what is not a premultiplied pixel" {
+  var s = surface.surface(2, 2).unwrap()
+  assert(!s.set_stored(5, 0, color.rgba(0, 0, 0, 0)))
+  assert(!s.set_stored(0, 0, color.Color { r: 200, g: 0, b: 0, a: 100 }))
+  assert(!s.set_stored(0, 0, color.Color { r: 0, g: 0, b: 0, a: 300 }))
+  assert(!s.set_stored(0, 0, color.Color { r: -1, g: 0, b: 0, a: 255 }))
+  assert(s.set_stored(0, 0, color.Color { r: 100, g: 0, b: 0, a: 100 }))
+}
+
+// ---- PNG header limits -----------------------------------------------------------------------------------------
+
+test "a PNG whose header promises too many pixels is refused before any buffer is made" {
+  for dims in [(8193, 1), (1, 8193), (8192, 8192), (2147483647, 2147483647), (4294967295, 1)] {
+    let (w, h) = dims
+    var parts = List<List<UInt8>>.new()
+    parts.push(pngkit.ihdr(w, h, 8, 6))
+    parts.push(idat_gray2x2())
+    parts.push(end())
+    let r = codec_png.decode(gray_png(parts))
+    assert(r.is_err())
+  }
+}
+
+test "a zero side, a bad depth and unknown methods are refused" {
+  var a = List<List<UInt8>>.new()
+  a.push(pngkit.ihdr(0, 4, 8, 0))
+  a.push(idat_gray2x2())
+  a.push(end())
+  expect_err(codec_png.decode(gray_png(a)), "zero side")
+  var b = List<List<UInt8>>.new()
+  b.push(pngkit.ihdr(2, 2, 3, 0))
+  b.push(idat_gray2x2())
+  b.push(end())
+  expect_err(codec_png.decode(gray_png(b)), "bit depth")
+  var c = List<List<UInt8>>.new()
+  c.push(pngkit.ihdr(2, 2, 16, 3))
+  c.push(idat_gray2x2())
+  c.push(end())
+  expect_err(codec_png.decode(gray_png(c)), "bit depth")
+  var d = List<List<UInt8>>.new()
+  d.push(pngkit.ihdr(2, 2, 8, 5))
+  d.push(end())
+  expect_err(codec_png.decode(gray_png(d)), "bit depth")
+  var e = List<List<UInt8>>.new()
+  e.push(pngkit.chunk("IHDR", pngkit.ihdr_data(2, 2, 8, 0, 2)))
+  e.push(idat_gray2x2())
+  e.push(end())
+  expect_err(codec_png.decode(gray_png(e)), "interlace")
+}
+
+test "empty input, a bad signature and a missing header are refused" {
+  assert(codec_png.decode(List<UInt8>.new()).is_err())
+  var sig = pngkit.signature()
+  sig.set(3, 0u8)
+  assert(codec_png.decode(sig).is_err())
+  assert(codec_png.decode(pngkit.signature()).is_err())
+  var notfirst = List<List<UInt8>>.new()
+  notfirst.push(pngkit.chunk("tEXt", pngkit.text("a")))
+  notfirst.push(pngkit.ihdr(2, 2, 8, 0))
+  notfirst.push(idat_gray2x2())
+  notfirst.push(end())
+  expect_err(codec_png.decode(gray_png(notfirst)), "IHDR")
+}
+
+// ---- truncation and corruption -------------------------------------------------------------------------------
+
+test "the valid sample decodes, and every shorter prefix is refused" {
+  let good = pngkit.small_gray()
+  assert(codec_png.decode(good).is_ok())
+  for n in 0..good.len() {
+    var prefix = List<UInt8>.new()
+    for i in 0..n { prefix.push(good.at(i)) }
+    assert(codec_png.decode(prefix).is_err())
+  }
+}
+
+test "every single-byte change to the sample is refused" {
+  let good = pngkit.small_gray()
+  for i in 0..good.len() {
+    for delta in [1, 128, 255] {
+      var bad = List<UInt8>.new()
+      for k in 0..good.len() { bad.push(good.at(k)) }
+      bad.set(i, ((good.at(i).to_int() + delta) % 256).to_uint8())
+      if codec_png.decode(bad).is_ok() { print("a change at byte {i} by {delta} was accepted") }
+      assert(codec_png.decode(bad).is_err())
+    }
+  }
+}
+
+test "bytes after the end chunk are refused" {
+  var bad = pngkit.small_gray()
+  bad.push(0u8)
+  expect_err(codec_png.decode(bad), "after the IEND")
+}
+
+test "bad chunk checksums, lengths and types are refused" {
+  var crc = List<List<UInt8>>.new()
+  crc.push(pngkit.ihdr(2, 2, 8, 0))
+  crc.push(pngkit.chunk_bad_crc("IDAT", pngkit.z(pngkit.bytes([0, 10, 20, 0, 30, 40]))))
+  crc.push(end())
+  expect_err(codec_png.decode(gray_png(crc)), "checksum")
+  var long = pngkit.small_gray()
+  // the IDAT length field (bytes 33..36) claims more than the file holds
+  long.set(33, 128u8)
+  expect_err(codec_png.decode(long), "")
+  var huge = pngkit.small_gray()
+  huge.set(33, 255u8)
+  huge.set(34, 255u8)
+  huge.set(35, 255u8)
+  huge.set(36, 255u8)
+  expect_err(codec_png.decode(huge), "2^31")
+  var digit = List<List<UInt8>>.new()
+  digit.push(pngkit.ihdr(2, 2, 8, 0))
+  digit.push(pngkit.chunk("ID4T", pngkit.z(pngkit.bytes([0, 10, 20, 0, 30, 40]))))
+  digit.push(end())
+  expect_err(codec_png.decode(gray_png(digit)), "non-letter")
+  var reserved = List<List<UInt8>>.new()
+  reserved.push(pngkit.ihdr(2, 2, 8, 0))
+  reserved.push(pngkit.chunk("tExt", pngkit.text("x")))
+  reserved.push(idat_gray2x2())
+  reserved.push(end())
+  expect_err(codec_png.decode(gray_png(reserved)), "reserved")
+  var critical = List<List<UInt8>>.new()
+  critical.push(pngkit.ihdr(2, 2, 8, 0))
+  critical.push(pngkit.chunk("ZZZZ", pngkit.text("x")))
+  critical.push(idat_gray2x2())
+  critical.push(end())
+  expect_err(codec_png.decode(gray_png(critical)), "critical")
+}
+
+test "chunk order rules are enforced" {
+  var second = List<List<UInt8>>.new()
+  second.push(pngkit.ihdr(2, 2, 8, 0))
+  second.push(pngkit.ihdr(2, 2, 8, 0))
+  second.push(idat_gray2x2())
+  second.push(end())
+  expect_err(codec_png.decode(gray_png(second)), "IHDR")
+  var split = List<List<UInt8>>.new()
+  split.push(pngkit.ihdr(2, 2, 8, 0))
+  split.push(idat_gray2x2())
+  split.push(pngkit.chunk("tEXt", pngkit.text("x")))
+  split.push(idat_gray2x2())
+  split.push(end())
+  expect_err(codec_png.decode(gray_png(split)), "consecutive")
+  var none = List<List<UInt8>>.new()
+  none.push(pngkit.ihdr(2, 2, 8, 0))
+  none.push(end())
+  expect_err(codec_png.decode(gray_png(none)), "without image data")
+  var data = List<List<UInt8>>.new()
+  data.push(pngkit.ihdr(2, 2, 8, 0))
+  data.push(idat_gray2x2())
+  data.push(pngkit.chunk("IEND", pngkit.text("x")))
+  expect_err(codec_png.decode(gray_png(data)), "IEND")
+  var noend = List<List<UInt8>>.new()
+  noend.push(pngkit.ihdr(2, 2, 8, 0))
+  noend.push(idat_gray2x2())
+  expect_err(codec_png.decode(gray_png(noend)), "truncated")
+}
+
+test "palette rules are enforced" {
+  var missing = List<List<UInt8>>.new()
+  missing.push(pngkit.ihdr(2, 1, 8, 3))
+  missing.push(pngkit.chunk("IDAT", pngkit.z(pngkit.bytes([0, 0, 1]))))
+  missing.push(end())
+  expect_err(codec_png.decode(gray_png(missing)), "PLTE")
+  var late = List<List<UInt8>>.new()
+  late.push(pngkit.ihdr(2, 1, 8, 3))
+  late.push(pngkit.chunk("PLTE", pngkit.bytes([1, 2, 3])))
+  late.push(pngkit.chunk("IDAT", pngkit.z(pngkit.bytes([0, 0, 1]))))
+  late.push(end())
+  expect_err(codec_png.decode(gray_png(late)), "palette index")
+  var ragged = List<List<UInt8>>.new()
+  ragged.push(pngkit.ihdr(2, 1, 8, 3))
+  ragged.push(pngkit.chunk("PLTE", pngkit.bytes([1, 2, 3, 4])))
+  ragged.push(pngkit.chunk("IDAT", pngkit.z(pngkit.bytes([0, 0, 1]))))
+  ragged.push(end())
+  expect_err(codec_png.decode(gray_png(ragged)), "multiple of 3")
+  var too_many = List<List<UInt8>>.new()
+  too_many.push(pngkit.ihdr(2, 1, 1, 3))
+  too_many.push(pngkit.chunk("PLTE", pngkit.bytes([1, 2, 3, 4, 5, 6, 7, 8, 9])))
+  too_many.push(pngkit.chunk("IDAT", pngkit.z(pngkit.bytes([0, 0]))))
+  too_many.push(end())
+  expect_err(codec_png.decode(gray_png(too_many)), "palette entries")
+  var gray_plte = List<List<UInt8>>.new()
+  gray_plte.push(pngkit.ihdr(2, 2, 8, 0))
+  gray_plte.push(pngkit.chunk("PLTE", pngkit.bytes([1, 2, 3])))
+  gray_plte.push(idat_gray2x2())
+  gray_plte.push(end())
+  expect_err(codec_png.decode(gray_png(gray_plte)), "PLTE")
+  var trns = List<List<UInt8>>.new()
+  trns.push(pngkit.ihdr(2, 2, 8, 6))
+  trns.push(pngkit.chunk("tRNS", pngkit.bytes([0, 0])))
+  trns.push(idat_gray2x2())
+  trns.push(end())
+  expect_err(codec_png.decode(gray_png(trns)), "tRNS")
+}
+
+// ---- zlib and deflate ------------------------------------------------------------------------------------------
+
+test "a decompression bomb is stopped at the size the header promises" {
+  let r = codec_png.load("tests/fixtures/bomb.png")
+  expect_err(move r, "exceeds")
+}
+
+test "the inflate cap is enforced for stored, fixed and zero-length outputs" {
+  var zeros = List<UInt8>.new()
+  for _ in 0..5000 { zeros.push(0u8) }
+  let packed = zlib.deflate_zlib(zeros)
+  assert(zlib.inflate_zlib(packed, 5000).is_ok())
+  assert(zlib.inflate_zlib(packed, 4999).is_err())
+  assert(zlib.inflate_zlib(packed, 0).is_err())
+  assert(zlib.inflate_zlib(packed, -1).is_err())
+  var noise = List<UInt8>.new()
+  var seed = 99
+  for _ in 0..400 {
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    noise.push((seed / 256 % 256).to_uint8())
+  }
+  let stored = zlib.deflate_zlib(noise)
+  assert(zlib.inflate_zlib(stored, 400).is_ok() && zlib.inflate_zlib(stored, 399).is_err())
+}
+
+fn zstream(deflate: view [Int]) -> List<UInt8> {
+  // a zlib wrapper around hand-made deflate bytes, with a zero Adler-32 (checked only after the data)
+  var out = List<UInt8>.new()
+  out.push(120u8)
+  out.push(1u8)
+  for i in 0..deflate.len() { out.push(deflate[i].to_uint8()) }
+  for _ in 0..4 { out.push(0u8) }
+  return move out
+}
+
+test "malformed zlib and deflate streams are refused" {
+  // header problems
+  assert(zlib.inflate_zlib(pngkit.bytes([120, 1]), 10).is_err())
+  assert(zlib.inflate_zlib(pngkit.bytes([121, 1, 3, 0, 0, 0, 0, 1]), 10).is_err())
+  assert(zlib.inflate_zlib(pngkit.bytes([120, 2, 3, 0, 0, 0, 0, 1]), 10).is_err())
+  assert(zlib.inflate_zlib(pngkit.bytes([120, 61, 3, 0, 0, 0, 0, 1]), 10).is_err())
+  // block type 3 is reserved
+  assert(zlib.inflate_zlib(zstream([7, 0]), 10).is_err())
+  // a stored block whose NLEN is wrong
+  assert(zlib.inflate_zlib(zstream([1, 1, 0, 0, 0, 65]), 10).is_err())
+  // a stored block cut short
+  assert(zlib.inflate_zlib(zstream([1, 5, 0, 250, 255, 65]), 10).is_err())
+  // a fixed block that ends before its end-of-block code
+  assert(zlib.inflate_zlib(zstream([3]), 10).is_err())
+  // a fixed block: literal 'A', then a match of length 3 at distance 2 reaches before the data
+  assert(zlib.inflate_zlib(zstream([115, 4, 130, 0]), 10).is_err())
+  // dynamic block header cut short, and one that declares too many lengths
+  assert(zlib.inflate_zlib(zstream([5]), 10).is_err())
+  assert(zlib.inflate_zlib(zstream([253, 255, 255, 255, 255, 255]), 10).is_err())
+}
+
+test "a valid stream with a wrong checksum or trailing bytes is refused" {
+  let data = pngkit.bytes([1, 2, 3, 4, 5])
+  var good = zlib.deflate_zlib(data)
+  assert(zlib.inflate_zlib(good, 10).is_ok())
+  var wrong = zlib.deflate_zlib(data)
+  wrong.set(wrong.len() - 1, ((wrong.at(wrong.len() - 1).to_int() + 1) % 256).to_uint8())
+  assert(zlib.inflate_zlib(wrong, 10).is_err())
+  good.push(0u8)
+  assert(zlib.inflate_zlib(good, 10).is_err())
+  var short = zlib.deflate_zlib(data)
+  short.pop()
+  assert(zlib.inflate_zlib(short, 10).is_err())
+}
+
+test "the raw inflater rejects a start outside the data" {
+  assert(zlib.inflate(pngkit.bytes([3, 0]), 5, 10).is_err())
+  assert(zlib.inflate(pngkit.bytes([3, 0]), -1, 10).is_err())
+  let ok = zlib.inflate(pngkit.bytes([3, 0]), 0, 10).unwrap()
+  let (out, end) = move ok
+  assert(out.is_empty() && end == 2)
+}
+
+// ---- drawing limits --------------------------------------------------------------------------------------------
+
+test "drawing with absurd arguments leaves the canvas valid" {
+  var c = canvas.canvas(surface.surface(8, 8).unwrap())
+  let big = 9223372036854775807
+  c.draw_rect(geom.rect(-big, -big, big, big), paint.paint(color.rgba(1, 2, 3, 4)))
+  c.draw_line(big, big, -big, -big, paint.paint(color.rgb(9, 9, 9)).with_width(big))
+  c.translate(big, big)
+  c.clip_rect(geom.rect(-big, -big, big, big))
+  c.draw_rect(geom.rect(0, 0, 3, 3), paint.paint(color.rgb(9, 9, 9)))
+  let s = c.into_surface()
+  assert(s.width == 8 && s.pixels.len() == 8 * 8 * 4)
+}

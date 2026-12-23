@@ -1,0 +1,138 @@
+// Color arithmetic, blend channels and the integer geometry.
+import blend
+import color
+import geom
+import limits
+
+test "div255 is the rounded quotient for every product of two bytes" {
+  for x in 0..65026 {
+    assert(color.div255(x) == (2 * x + 255) / 510)
+  }
+}
+
+test "premultiply then unpremultiply restores every valid premultiplied value" {
+  for a in 1..256 {
+    for v in 0..a + 1 {
+      let straight = color.unpremultiply(color.Color { r: v, g: v, b: v, a: a })
+      let back = color.premultiply(straight)
+      assert(back.r == v && back.a == a)
+      assert(straight.r <= 255)
+    }
+  }
+}
+
+test "premultiply keeps opaque colors and zeroes transparent ones" {
+  let o = color.premultiply(color.rgb(12, 200, 255))
+  assert(o.r == 12 && o.g == 200 && o.b == 255 && o.a == 255)
+  let t = color.premultiply(color.rgba(255, 255, 255, 0))
+  assert(t.r == 0 && t.g == 0 && t.b == 0 && t.a == 0)
+  let u = color.unpremultiply(color.Color { r: 9, g: 9, b: 9, a: 0 })
+  assert(u.r == 0 && u.a == 0)
+}
+
+test "color constructors clamp their channels" {
+  let c = color.rgba(-5, 300, 128, 1000)
+  assert(c.r == 0 && c.g == 255 && c.b == 128 && c.a == 255)
+  let h = color.hex(0x336699)
+  assert(h.r == 0x33 && h.g == 0x66 && h.b == 0x99 && h.a == 255)
+  let ha = color.hex(0x80336699)
+  assert(ha.a == 0x80 && ha.r == 0x33)
+  assert(color.hex(-1).a == 255 && color.hex(-1).r == 0 && color.hex(99999999999).a == 255 && color.hex(99999999999).r == 255)
+}
+
+test "blend channels stay in range and follow the operators" {
+  let modes = [blend.BlendMode.SrcOver, blend.BlendMode.Src, blend.BlendMode.Clear, blend.BlendMode.DstIn, blend.BlendMode.DstOut]
+  for i in 0..5 {
+    for sa in [0, 1, 77, 128, 254, 255] {
+      for s in [0, 1, 50, 128, 255] {
+        if s <= sa {
+          for d in [0, 1, 99, 200, 255] {
+            let v = blend.blend_channel(modes[i], s, sa, d)
+            assert(v >= 0 && v <= 255)
+          }
+        }
+      }
+    }
+  }
+  assert(blend.blend_channel(blend.BlendMode.SrcOver, 0, 0, 77) == 77)
+  assert(blend.blend_channel(blend.BlendMode.SrcOver, 200, 255, 77) == 200)
+  assert(blend.blend_channel(blend.BlendMode.Src, 5, 9, 77) == 5)
+  assert(blend.blend_channel(blend.BlendMode.Clear, 5, 9, 77) == 0)
+  assert(blend.blend_channel(blend.BlendMode.DstIn, 5, 255, 77) == 77)
+  assert(blend.blend_channel(blend.BlendMode.DstOut, 5, 255, 77) == 0)
+}
+
+test "fixed point rounds the right way for negative values" {
+  assert(geom.to_fixed(3) == 768)
+  assert(geom.fixed_floor(-1) == -1 && geom.fixed_floor(-256) == -1 && geom.fixed_floor(-257) == -2)
+  assert(geom.fixed_ceil(-1) == 0 && geom.fixed_ceil(1) == 1 && geom.fixed_ceil(256) == 1 && geom.fixed_ceil(-257) == -1)
+  assert(geom.fixed_round(127) == 0 && geom.fixed_round(128) == 1 && geom.fixed_round(-128) == 0 && geom.fixed_round(-129) == -1)
+  assert(geom.fixed_mul(512, 768) == 1536)
+  assert(geom.fixed_mul(-512, 768) == -1536)
+  assert(geom.fixed_div(1536, 768).unwrap() == 512)
+  assert(geom.fixed_div(1, 0).is_err())
+}
+
+test "fixed point operations accept any argument without overflow" {
+  let big = 9223372036854775807
+  let small = -big
+  assert(geom.fixed_mul(big, big) == geom.fixed_mul(geom.FIXED_LIMIT, geom.FIXED_LIMIT))
+  assert(geom.fixed_floor(big) == limits.MAX_COORD)
+  assert(geom.fixed_ceil(small) == 0 - limits.MAX_COORD)
+  assert(geom.fixed_round(small) <= 0)
+  assert(geom.fixed_div(big, 1).unwrap() == geom.FIXED_LIMIT)
+  assert(geom.to_fixed(big) == geom.FIXED_LIMIT)
+  assert(geom.clamp_coord(small) == 0 - limits.MAX_COORD)
+}
+
+test "rectangles intersect, union and offset" {
+  let a = geom.rect(0, 0, 10, 10)
+  let b = geom.rect(5, 5, 20, 20)
+  let i = a.intersect(b)
+  assert(i.left == 5 && i.top == 5 && i.right == 10 && i.bottom == 10)
+  assert(a.intersect(geom.rect(10, 0, 20, 10)).is_empty())
+  let u = a.union(b)
+  assert(u.left == 0 && u.right == 20 && u.bottom == 20)
+  assert(a.union(geom.rect(3, 3, 3, 9)).right == 10)
+  assert(a.width() == 10 && geom.rect(5, 0, 2, 9).width() == 0 && geom.rect(5, 0, 2, 9).is_empty())
+  assert(a.contains(0, 0) && a.contains(9, 9) && !a.contains(10, 5) && !a.contains(-1, 0))
+  let o = a.offset(3, -4)
+  assert(o.left == 3 && o.top == -4 && o.right == 13 && o.bottom == 6)
+  let far = a.offset(9223372036854775807, -9223372036854775807)
+  assert(far.left == limits.MAX_COORD && far.top == 0 - limits.MAX_COORD)
+  let r = geom.rect_xywh(2, 3, 4, 5)
+  assert(r.right == 6 && r.bottom == 8)
+  assert(geom.rect_xywh(2, 3, -4, 5).is_empty())
+}
+
+test "matrices compose and apply in fixed point" {
+  let id = geom.identity()
+  assert(id.is_identity())
+  let p = geom.Point { x: 1000, y: -2000 }
+  let q = id.apply(p)
+  assert(q.x == 1000 && q.y == -2000)
+  let t = geom.translate(256, 512)
+  let moved = t.apply(p)
+  assert(moved.x == 1256 && moved.y == -1488)
+  let s = geom.scale(131072, 32768)
+  let scaled = s.apply(p)
+  assert(scaled.x == 2000 && scaled.y == -1000)
+  // scale first, then translate
+  let m = t.concat(s)
+  let both = m.apply(p)
+  assert(both.x == 2256 && both.y == -488)
+  assert(id.concat(t).e == 256 && t.concat(id).f == 512)
+  // concatenation agrees with applying one after the other
+  let direct = t.apply(s.apply(p))
+  assert(direct.x == both.x && direct.y == both.y)
+}
+
+test "matrices clamp hostile terms instead of overflowing" {
+  let big = geom.Matrix { a: 9223372036854775807, b: -9223372036854775807, c: 9223372036854775807, d: 9223372036854775807, e: 9223372036854775807, f: -9223372036854775807 }
+  let p = geom.Point { x: 9223372036854775807, y: -9223372036854775807 }
+  let out = big.apply(p)
+  assert(out.x <= geom.FIXED_LIMIT && out.x >= 0 - geom.FIXED_LIMIT)
+  assert(out.y <= geom.FIXED_LIMIT && out.y >= 0 - geom.FIXED_LIMIT)
+  let both = big.concat(big)
+  assert(both.a <= geom.FIXED_LIMIT && both.e <= geom.FIXED_LIMIT)
+}
