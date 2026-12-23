@@ -1,12 +1,16 @@
 // Deterministic fuzzing: a fixed seed and a generator of our own, so a failure is the same failure every run.
 // Nothing here may panic, overflow or draw outside the clip; decoders may only answer Ok with a valid surface or Err.
+import blend
 import canvas
 import codec_png
 import color
 import geom
+import diff
 import limits
 import paint
+import path
 import pngkit
+import stroke
 import surface
 import zlib
 
@@ -185,5 +189,124 @@ test "random dynamic-Huffman headers never panic" {
       }
       Err(e) => { }
     }
+  }
+}
+
+// ---- paths -------------------------------------------------------------------------------------------------------
+
+fn fixed_coord(rng: mut Rng) -> Int {
+  let k = rng.below(24)
+  if k == 0 { return 9223372036854775807 }
+  if k == 1 { return -9223372036854775807 }
+  if k == 2 { return rng.range(-1100000000, 1100000000) }
+  if k == 3 { return rng.range(-300000, 300000) }
+  return rng.range(-2048, 12000)
+}
+
+fn random_path(rng: mut Rng) -> path.Path {
+  var b = path.builder()
+  let n = rng.range(1, 24)
+  b.move_to(fixed_coord(rng), fixed_coord(rng))
+  for _ in 0..n {
+    let op = rng.below(7)
+    if op == 0 {
+      b.move_to(fixed_coord(rng), fixed_coord(rng))
+    } else if op <= 2 {
+      b.line_to(fixed_coord(rng), fixed_coord(rng))
+    } else if op == 3 {
+      b.quad_to(fixed_coord(rng), fixed_coord(rng), fixed_coord(rng), fixed_coord(rng))
+    } else if op == 4 {
+      b.cubic_to(fixed_coord(rng), fixed_coord(rng), fixed_coord(rng), fixed_coord(rng), fixed_coord(rng), fixed_coord(rng))
+    } else if op == 5 {
+      b.close()
+    } else {
+      b.line_to(fixed_coord(rng), fixed_coord(rng))
+    }
+  }
+  return b.finish().unwrap()
+}
+
+test "random paths filled and stroked keep the surface valid and inside the clip" {
+  var rng = Rng { state: 1999 }
+  var filled = 0
+  var stroked = 0
+  var refused = 0
+  for round in 0..400 {
+    var c = canvas.canvas(surface.surface(48, 36).unwrap())
+    c.clear(color.rgb(rng.below(256), rng.below(256), rng.below(256)))
+    let before = c.snapshot()
+    c.translate(rng.range(-12, 12), rng.range(-12, 12))
+    c.clip_rect(geom.rect(rng.range(0, 20), rng.range(0, 15), rng.range(10, 60), rng.range(8, 50)))
+    let clip = c.clip_bounds()
+    for _ in 0..4 {
+      let p = random_path(rng)
+      let col = paint.paint(color.rgba(rng.below(256), rng.below(256), rng.below(256), rng.below(256)))
+      let modes = [blend.BlendMode.SrcOver, blend.BlendMode.Src, blend.BlendMode.Clear, blend.BlendMode.DstIn, blend.BlendMode.DstOut]
+      let styled = col.with_blend(modes[rng.below(5)])
+      if rng.below(2) == 0 {
+        let rule = if rng.below(2) == 0 { path.FillRule.NonZero } else { path.FillRule.EvenOdd }
+        match c.fill_path(p, styled, rule) {
+          Ok(n) => { filled = filled + 1 }
+          Err(e) => { refused = refused + 1 }
+        }
+      } else {
+        var w = rng.range(0, 40)
+        if rng.below(8) == 0 { w = rng.range(900, 1100) }
+        var st = stroke.stroke(w)
+        let j = rng.below(3)
+        if j == 1 { st = st.with_join(stroke.Join.Bevel) }
+        if j == 2 { st = st.with_join(stroke.Join.Round) }
+        let k = rng.below(3)
+        if k == 1 { st = st.with_cap(stroke.Cap.Square) }
+        if k == 2 { st = st.with_cap(stroke.Cap.Round) }
+        match c.stroke_path(p, styled, st) {
+          Ok(n) => { stroked = stroked + 1 }
+          Err(e) => { refused = refused + 1 }
+        }
+      }
+    }
+    let after = c.into_surface()
+    assert(valid(after))
+    for y in 0..36 {
+      for x in 0..48 {
+        if !clip.contains(x, y) {
+          for k in 0..4 {
+            assert(after.pixels.at((y * 48 + x) * 4 + k) == before.pixels.at((y * 48 + x) * 4 + k))
+          }
+        }
+      }
+    }
+  }
+  assert(filled > 100 && stroked > 100)
+}
+
+test "random small paths: a fill and its reverse have the same coverage" {
+  var rng = Rng { state: 424 }
+  for _ in 0..80 {
+    var xs = List<Int>.new()
+    var ys = List<Int>.new()
+    for _ in 0..rng.range(3, 8) {
+      xs.push(rng.range(256, 14 * 256))
+      ys.push(rng.range(256, 14 * 256))
+    }
+    var fwd = path.builder()
+    var rev = path.builder()
+    fwd.move_to(xs.get(0), ys.get(0))
+    rev.move_to(xs.get(xs.len() - 1), ys.get(ys.len() - 1))
+    for i in 1..xs.len() {
+      fwd.line_to(xs.get(i), ys.get(i))
+      rev.line_to(xs.get(xs.len() - 1 - i), ys.get(ys.len() - 1 - i))
+    }
+    fwd.close()
+    rev.close()
+    var a = canvas.canvas(surface.surface(16, 16).unwrap())
+    var b = canvas.canvas(surface.surface(16, 16).unwrap())
+    let ink = paint.paint(color.black())
+    assert(a.fill_path(fwd.finish().unwrap(), ink, path.FillRule.NonZero).is_ok())
+    assert(b.fill_path(rev.finish().unwrap(), ink, path.FillRule.NonZero).is_ok())
+    let da = a.into_surface()
+    let db = b.into_surface()
+    // reversing a polygon flips the sign of every area; the rule uses its magnitude, so the pictures match
+    assert(diff.diff(da, db, 1).is_match())
   }
 }

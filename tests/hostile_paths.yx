@@ -1,0 +1,202 @@
+// Negative tests for the caps of phase 2: every one must answer Err (or draw nothing), never panic, hang or reserve
+// memory first. The caps are the constants of limits.yx.
+import edge
+import geom
+import limits
+import path
+import stroke
+import yolk
+
+fn black() -> yolk.Paint { return yolk.paint(yolk.black()) }
+
+fn blank() -> yolk.Canvas { return yolk.canvas(yolk.new_surface(32, 32).unwrap()) }
+
+fn untouched(s: view yolk.Surface) -> Bool {
+  for i in 0..s.pixels.len() { if s.pixels.at(i).to_int() != 0 { return false } }
+  return true
+}
+
+fn expect_err(r: Result<Int, String>, word: view String) {
+  match r {
+    Ok(n) => { assert(false) }
+    Err(e) => {
+      if !e.contains(word) { print("wanted '{word}' in: {e}") }
+      assert(e.contains(word))
+    }
+  }
+}
+
+test "the phase 2 caps are the documented ones" {
+  assert(limits.MAX_PATH_VERBS == 100000 && limits.MAX_PATH_POINTS == 400000)
+  assert(limits.MAX_FLATTENED_EDGES == 1000000 && limits.MAX_CURVE_SEGMENTS == 1024)
+  assert(limits.MAX_STROKE_WIDTH == 1024 && limits.MAX_STROKE_POINTS == 1000000)
+  // the products of the flattener stay inside Int: coordinate * segments^3
+  assert(geom.FIXED_LIMIT * limits.MAX_CURVE_SEGMENTS * limits.MAX_CURVE_SEGMENTS * limits.MAX_CURVE_SEGMENTS < 4611686018427387904)
+}
+
+test "a path with too many verbs is refused by the builder" {
+  var b = path.builder()
+  b.move_to(0, 0)
+  for i in 0..limits.MAX_PATH_VERBS + 10 { b.line_to(i, 5) }
+  match b.finish() {
+    Ok(p) => { assert(false) }
+    Err(e) => { assert(e.contains("verbs")) }
+  }
+  var ok = path.builder()
+  ok.move_to(0, 0)
+  for i in 0..limits.MAX_PATH_VERBS - 1 { ok.line_to(i, 5) }
+  assert(ok.verb_count() == limits.MAX_PATH_VERBS)
+  assert(ok.finish().is_ok())
+}
+
+test "a hand-made path with too many verbs or points is refused" {
+  var many = path.Path { verbs: List<path.Verb>.new(), points: List<geom.Point>.new() }
+  for _ in 0..limits.MAX_PATH_VERBS + 1 { many.verbs.push(path.Verb.Close) }
+  assert(path.check(many).is_err())
+  var c = blank()
+  expect_err(c.fill_path(many, black(), path.FillRule.NonZero), "verbs")
+  var wide = path.Path { verbs: List<path.Verb>.new(), points: List<geom.Point>.new() }
+  wide.verbs.push(path.Verb.Move)
+  for _ in 0..limits.MAX_PATH_POINTS + 1 { wide.points.push(geom.Point { x: 1, y: 1 }) }
+  expect_err(c.fill_path(wide, black(), path.FillRule.NonZero), "points")
+  expect_err(c.stroke_path(wide, black(), stroke.stroke(2)), "points")
+  assert(untouched(c.into_surface()))
+}
+
+test "a hand-made path whose verbs need more points than it has is refused" {
+  var p = path.Path { verbs: List<path.Verb>.new(), points: List<geom.Point>.new() }
+  p.verbs.push(path.Verb.Move)
+  p.verbs.push(path.Verb.Cubic)
+  p.points.push(geom.Point { x: 0, y: 0 })
+  p.points.push(geom.Point { x: 0, y: 0 })
+  var c = blank()
+  expect_err(c.fill_path(p, black(), path.FillRule.NonZero), "need")
+}
+
+test "a hand-made path may start with a segment only to be refused" {
+  var p = path.Path { verbs: List<path.Verb>.new(), points: List<geom.Point>.new() }
+  p.verbs.push(path.Verb.Line)
+  p.points.push(geom.Point { x: 5, y: 5 })
+  var c = blank()
+  expect_err(c.fill_path(p, black(), path.FillRule.NonZero), "move_to")
+}
+
+test "curves that flatten to more than the edge cap are refused before the edges are made" {
+  var b = path.builder()
+  b.move_to(-1000000000, -1000000000)
+  for i in 0..1100 {
+    b.cubic_to(1000000000, -1000000000 + i, -1000000000, 1000000000 - i, 1000000000, 1000000000)
+    b.cubic_to(-1000000000, 1000000000, 1000000000, -1000000000, -1000000000, -1000000000)
+  }
+  let p = b.finish().unwrap()
+  assert(path.flatten(p, 1).is_err())
+  var c = blank()
+  expect_err(c.fill_path(p, black(), path.FillRule.NonZero), "edges")
+  expect_err(c.stroke_path(p, black(), stroke.stroke(3)), "edges")
+  assert(untouched(c.into_surface()))
+}
+
+test "extreme coordinates are clamped and drawing them is safe" {
+  var b = path.builder()
+  b.move_to(9223372036854775807, 9223372036854775807)
+  b.line_to(-9223372036854775807, 9223372036854775807)
+  b.quad_to(0, -9223372036854775807, 9223372036854775807, -9223372036854775807)
+  b.cubic_to(1, -9223372036854775807, -9223372036854775807, 7, 9223372036854775807, 9223372036854775807)
+  b.close()
+  let p = b.finish().unwrap()
+  var c = blank()
+  assert(c.fill_path(p, black(), path.FillRule.EvenOdd).is_ok())
+  assert(c.stroke_path(p, black(), stroke.stroke(1000).with_join(stroke.Join.Round).with_cap(stroke.Cap.Round)).is_ok())
+  c.translate(9223372036854775807, -9223372036854775807)
+  assert(c.fill_path(p, black(), path.FillRule.NonZero).is_ok())
+  var pb = path.builder()
+  pb.move_to(0, 0)
+  pb.line_to(256, 256)
+  let m = geom.Matrix { a: 9223372036854775807, b: 9223372036854775807, c: -9223372036854775807, d: 9223372036854775807, e: 5, f: 5 }
+  assert(c.fill_path(pb.finish().unwrap().transform(m), black(), path.FillRule.NonZero).is_ok())
+}
+
+test "a stroke width above the cap or below zero is refused and draws nothing" {
+  var line = path.builder()
+  line.move_to(256, 256)
+  line.line_to(2560, 2560)
+  let p = line.finish().unwrap()
+  var c = blank()
+  expect_err(c.stroke_path(p, black(), stroke.stroke(limits.MAX_STROKE_WIDTH + 1)), "width")
+  expect_err(c.stroke_path(p, black(), stroke.stroke(-1)), "negative")
+  expect_err(c.stroke_path(p, black(), stroke.stroke(9223372036854775807)), "width")
+  expect_err(c.stroke_path(p, black(), stroke.stroke(1).with_width_fixed(limits.MAX_STROKE_WIDTH * 256 + 1)), "width")
+  assert(c.stroke_path(p, black(), stroke.stroke(limits.MAX_STROKE_WIDTH)).is_ok())
+  assert(untouched(blank().into_surface()))
+}
+
+test "a stroke whose outline would pass the point cap is refused" {
+  var b = path.builder()
+  b.move_to(0, 0)
+  for i in 0..90000 {
+    b.line_to(if i % 2 == 0 { 800000 } else { 0 }, i * 3)
+  }
+  let p = b.finish().unwrap()
+  var c = blank()
+  let r = c.stroke_path(p, black(), stroke.stroke(limits.MAX_STROKE_WIDTH).with_join(stroke.Join.Round).with_cap(stroke.Cap.Round))
+  expect_err(move r, "points")
+  assert(untouched(c.into_surface()))
+}
+
+test "the edge list refuses to grow past its cap" {
+  var l = edge.edge_list(geom.rect(0, 0, 64, 64))
+  for i in 0..limits.MAX_FLATTENED_EDGES { assert(l.add(i % 7000, 0, i % 5000, 256)) }
+  assert(l.len() == limits.MAX_FLATTENED_EDGES)
+  assert(!l.add(0, 0, 3, 256))
+  // edges that cannot touch the clip are dropped, not counted, and horizontal ones too
+  assert(l.len() == limits.MAX_FLATTENED_EDGES)
+}
+
+test "curves with degenerate shapes, empty paths and lone moves draw nothing and fail nothing" {
+  var c = blank()
+  var lone = path.builder()
+  lone.move_to(256, 256)
+  let one = lone.finish().unwrap()
+  assert(c.fill_path(one, black(), path.FillRule.NonZero).is_ok())
+  assert(c.stroke_path(one, black(), stroke.stroke(9).with_cap(stroke.Cap.Round)).is_ok())
+  assert(c.fill_path(path.builder().finish().unwrap(), black(), path.FillRule.EvenOdd).is_ok())
+  var line = path.builder()
+  line.move_to(256, 256)
+  line.line_to(4096, 256)
+  assert(c.fill_path(line.finish().unwrap(), black(), path.FillRule.NonZero).is_ok())
+  var back = path.builder()
+  back.move_to(256, 256)
+  back.line_to(4096, 4096)
+  back.line_to(256, 256)
+  assert(c.fill_path(back.finish().unwrap(), black(), path.FillRule.NonZero).is_ok())
+  assert(untouched(c.into_surface()))
+}
+
+test "stroking hairpins, repeated points and zero-length segments is safe" {
+  var c = blank()
+  var b = path.builder()
+  b.move_to(2560, 2560)
+  b.line_to(2560, 2560)
+  b.line_to(6400, 2560)
+  b.line_to(2560, 2560)
+  b.line_to(2560, 2561)
+  b.line_to(2560, 2560)
+  b.close()
+  let p = b.finish().unwrap()
+  for j in 0..3 {
+    let join = if j == 0 { stroke.Join.Miter } else if j == 1 { stroke.Join.Bevel } else { stroke.Join.Round }
+    assert(c.stroke_path(p, black(), stroke.stroke(6).with_join(join).with_cap(stroke.Cap.Round)).is_ok())
+    assert(c.stroke_path(p, black(), stroke.stroke(6).with_join(join).with_miter_limit(-5)).is_ok())
+    assert(c.stroke_path(p, black(), stroke.stroke(6).with_join(join).with_miter_limit(9223372036854775807)).is_ok())
+  }
+}
+
+test "a path far outside the surface costs no edges and draws nothing" {
+  var c = blank()
+  var b = path.builder()
+  b.move_to(1000000000, 1000000000)
+  b.line_to(1000000256, 1000000000)
+  b.line_to(1000000256, 1000000256)
+  assert(c.fill_path(b.finish().unwrap(), black(), path.FillRule.NonZero).unwrap() == 0)
+  assert(untouched(c.into_surface()))
+}

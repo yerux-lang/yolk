@@ -17,6 +17,8 @@ Yolk is at 0.x: the API may change between minor versions, and each change is li
 - The exact bytes of a PNG file the encoder writes (a better compressor changes them; the pixels never change).
 - The text of error messages.
 - Constants of `limits.yx` that are marked as reserved for a later phase.
+- The flattening tolerance and the exact pixels of curved edges: a better flattener or a change of the method for
+  crossing contours may move partly covered pixels (the goldens change and the changelog says so).
 
 ## Yerux
 

@@ -41,6 +41,52 @@ window. This page records the decisions that shape the code.
   every write, so a bomb stops at the size the header promises.
 - **Goldens are Yolk's own output, reviewed by a person**, and a second decoder (Python's zlib) validates the files.
 
+## Decisions of phase 2 (paths)
+
+- **Path units.** Path points are 24.8 fixed point, like `geom.Point`; the canvas translation stays in whole pixels
+  and is added after the path is transformed. Ready-made shapes come in two forms: pixel rectangles
+  (`rect_path`, `oval_path`, `round_rect_path`) and 24.8 values (`*_fixed`).
+- **The builder cannot fail in the middle.** `move_to`, `line_to` and the rest return nothing; the first problem
+  (a segment before `move_to`, a cap passed) is remembered and `finish` returns it. Nothing is stored once a cap is
+  hit, so a hostile loop of calls costs no memory beyond the cap.
+- **Flattening.** The number of segments of a curve is `isqrt(bound / (4 * tolerance)) + 1` for a quadratic and
+  `isqrt(3 * bound / (4 * tolerance)) + 1` for a cubic, where `bound` is the sum of the absolute second differences
+  of the control points (a bound on the distance between the curve and its chord), capped at 1,024. The points are
+  evaluated with exact integer Bernstein weights divided once by `n^2` or `n^3`, so the end points are exact and no
+  intermediate product reaches 2^62 (coordinates are at most 2^30 and the weights add up to `n^3 <= 2^30`). The
+  tolerance is an eighth of a pixel (32 units), tighter than the quarter pixel of the first plan because a facet of a
+  quarter pixel is visible on a large circle once the edge is anti-aliased.
+- **Scan conversion.** The accumulator method: each piece of an edge inside one pixel adds `dy * (512 - (p + q))` to
+  its cell and `dy * (p + q)` to the next one (`dy` in 1/256 rows, `p` and `q` the entry and exit x in 1/256
+  pixels), and the running sum of a row is the signed area of the shape in each pixel in units of 1/131072. It needs
+  one `Int` per pixel column and one per edge, no sub-pixel samples, and gives identical bytes for identical edges.
+  Edges are cut at row boundaries with the same rounded interpolation from their end points whichever row asks, so
+  neighbouring rows meet exactly. The rounding is symmetric (halves away from zero), so mirrored shapes give
+  mirrored pictures.
+- **Limit of the method.** The coverage of a pixel is the *sum of signed areas* folded by the rule. It is exact
+  wherever the contours do not cross inside the pixel (every simple polygon, every curve, every stroke of a path
+  that does not self-intersect within a pixel). In a pixel that holds a crossing of contours of opposite winding
+  the areas partly cancel, so the pixel is lighter than the true union. Overlaps of the same winding are clamped
+  (non-zero) or folded (even-odd), which is exact except in a pixel where an edge of the overlap also passes. A test
+  pins the exact cases and another documents the estimate. Supersampling would remove the cancellation at the price of
+  speed; it is the alternative kept in reserve.
+- **Fills blend once per pixel.** The row sums are cut into runs of equal coverage and each run is one
+  `Surface.blend_cover` call; a full-coverage run is exactly `blend_rect`, so an aligned rectangle path equals
+  `draw_rect` byte for byte. With source-over the source is scaled by the coverage; the other modes mix the blended and the
+  old pixel by the coverage.
+- **Strokes are polygons.** A contour becomes its left offset forward, the end cap, its right offset backward (the left
+  offset of the reversed contour) and the start cap; a closed contour becomes two loops of opposite winding. Joins are
+  made on the outer side; on the inner side the offsets are joined at their crossing, or through the vertex when the
+  segments are too short to reach it. Inside a flattened curve a miter join stands in for a smooth join (and a
+  round join stays round), so a curve has no facets. The polygon is filled non-zero. The width is applied after any
+  transform, in device pixels.
+- **Matrices.** `Path.transform` clamps every input to the coordinate range before the multiply (`Matrix.apply`), so
+  there is no overflow even with 2^63-1 in every field. `geom.rotate` takes 16.16 degrees and uses a table of whole
+  degrees with linear interpolation (error under 3 units of 1/65536; multiples of 90 degrees are exact).
+- **Where the matrix is not applied.** `draw_rect` and `draw_line` keep their whole-pixel translation; a canvas
+  matrix would change their pixel-exact definition. Paths take `Path.transform` first.
+- **Dashes** are not in phase 2: they were in the coverage table of the plan but not in its list of work.
+
 ## Open decisions
 
 - **Free font for the text tests (phase 4).** Candidates under an open license: DejaVu Sans (free license, broad
@@ -54,15 +100,15 @@ window. This page records the decisions that shape the code.
 | Phase | Content | Status |
 |---|---|---|
 | 1 | `limits`, `color`, `geom`, `surface`, `blend`, minimal `canvas` with rectangles and lines, PNG codec, `diff`, benchmark, goldens | done in 0.1.0 |
-| 2 | `path`, curve flattening, edge list, scan conversion with exact area coverage, non-zero and even-odd, stroking, rounded rectangles, ovals | planned |
+| 2 | `path`, curve flattening, edge list, scan conversion with exact area coverage, non-zero and even-odd, stroking, rounded rectangles, ovals | done in the working tree (unreleased) |
 | 3 | `paint` shaders and gradients, clip by path and mask, more blend modes, `image` with nearest and bilinear sampling, shadow by blur | planned |
 | 4 | TrueType reader, glyph outlines, glyph cache with a byte budget, basic shaping, text measurement, optional baseline JPEG decode | planned |
 | 5 | Yonder integration: display list to surface, repaint of a dirty region, a GTK window | planned |
 
 ## Planned modules
 
-`path`, `stroke`, `edge`, `scan`, `gradient`, `clip`, `image`, `codec_jpeg`, `font`, `glyph`, `glyphcache`, `text`
-join the modules that exist today. Their caps already have constants in `limits.yx`.
+`gradient`, `clip`, `image`, `codec_jpeg`, `font`, `glyph`, `glyphcache`, `text`
+join the modules that exist today (`path`, `edge`, `scan` and `stroke` arrived in phase 2). Their caps already have constants in `limits.yx`.
 
 ## Risks
 

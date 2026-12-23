@@ -1,0 +1,183 @@
+// The scenes of the path goldens (tests/golden/path_*.png). Coordinates are 24.8 fixed point: `px(n)` is n pixels.
+import blend
+import geom
+import path
+import scenes
+import stroke
+import yolk
+
+fn px(n: Int) -> Int { return n * 256 }
+
+fn fresh(w: Int, h: Int) -> yolk.Canvas {
+  var c = yolk.canvas(yolk.new_surface(w, h).unwrap())
+  c.clear(yolk.white())
+  return c
+}
+
+fn ink(r: Int, g: Int, b: Int) -> yolk.Paint { return yolk.paint(yolk.rgb(r, g, b)) }
+
+pub fn scene_circle() -> yolk.Surface {
+  var c = fresh(64, 64)
+  assert(c.fill_circle(px(32), px(32), px(24), ink(200, 40, 40)).is_ok())
+  return c.into_surface()
+}
+
+pub fn scene_circle_offset() -> yolk.Surface {
+  var c = fresh(64, 64)
+  assert(c.fill_circle(px(30) + 77, px(33) - 101, px(20) + 50, ink(30, 90, 200)).is_ok())
+  return c.into_surface()
+}
+
+pub fn scene_ovals() -> yolk.Surface {
+  var c = fresh(96, 64)
+  assert(c.fill_oval(yolk.rect(4, 4, 60, 28), ink(20, 130, 80)).is_ok())
+  assert(c.fill_oval(yolk.rect(10, 20, 30, 60), yolk.paint(yolk.rgba(200, 60, 160, 150))).is_ok())
+  assert(c.fill_round_rect(yolk.rect(40, 24, 92, 60), 12, 8, ink(60, 60, 160)).is_ok())
+  assert(c.fill_round_rect(yolk.rect(64, 4, 92, 20), 100, 100, ink(220, 150, 20)).is_ok())
+  return c.into_surface()
+}
+
+fn star() -> path.Path {
+  var b = path.builder()
+  b.move_to(px(32), px(4))
+  b.line_to(px(50), px(58))
+  b.line_to(px(4), px(24))
+  b.line_to(px(60), px(24))
+  b.line_to(px(14), px(58))
+  b.close()
+  return b.finish().unwrap()
+}
+
+pub fn scene_star_nonzero() -> yolk.Surface {
+  var c = fresh(64, 64)
+  assert(c.fill_path(star(), ink(30, 30, 30), path.FillRule.NonZero).is_ok())
+  return c.into_surface()
+}
+
+pub fn scene_star_evenodd() -> yolk.Surface {
+  var c = fresh(64, 64)
+  assert(c.fill_path(star(), ink(30, 30, 30), path.FillRule.EvenOdd).is_ok())
+  return c.into_surface()
+}
+
+pub fn scene_curves() -> yolk.Surface {
+  var c = fresh(80, 64)
+  var b = path.builder()
+  b.move_to(px(8), px(40))
+  b.quad_to(px(8), px(4), px(40), px(8))
+  b.cubic_to(px(76), px(4), px(80), px(40), px(52), px(56))
+  b.quad_to(px(30), px(70), px(8), px(40))
+  b.close()
+  assert(c.fill_path(b.finish().unwrap(), ink(40, 120, 190), path.FillRule.NonZero).is_ok())
+  return c.into_surface()
+}
+
+pub fn scene_subpixel_rect() -> yolk.Surface {
+  var c = fresh(32, 24)
+  assert(c.fill_path(path.rect_path_fixed(px(4) + 64, px(4) + 128, px(20) + 192, px(16) + 32), ink(0, 0, 0), path.FillRule.NonZero).is_ok())
+  return c.into_surface()
+}
+
+fn zigzag() -> path.Path {
+  var b = path.builder()
+  b.move_to(px(10), px(50))
+  b.line_to(px(30), px(12))
+  b.line_to(px(50), px(50))
+  b.line_to(px(70), px(12))
+  return b.finish().unwrap()
+}
+
+pub fn scene_joins() -> yolk.Surface {
+  var c = fresh(240, 64)
+  let kinds = [stroke.Join.Miter, stroke.Join.Bevel, stroke.Join.Round]
+  for i in 0..3 {
+    let _ = c.save()
+    c.translate(i * 80, 0)
+    let st = stroke.stroke(8).with_join(kinds[i])
+    assert(c.stroke_path(zigzag(), ink(30, 30, 120), st).is_ok())
+    let _ = c.restore()
+  }
+  return c.into_surface()
+}
+
+pub fn scene_caps() -> yolk.Surface {
+  var c = fresh(240, 48)
+  let kinds = [stroke.Cap.Butt, stroke.Cap.Square, stroke.Cap.Round]
+  for i in 0..3 {
+    var b = path.builder()
+    b.move_to(px(12 + i * 80), px(10))
+    b.line_to(px(60 + i * 80), px(24))
+    b.line_to(px(30 + i * 80), px(40))
+    let st = stroke.stroke(12).with_cap(kinds[i])
+    assert(c.stroke_path(b.finish().unwrap(), ink(120, 30, 30), st).is_ok())
+  }
+  return c.into_surface()
+}
+
+pub fn scene_stroke_curve() -> yolk.Surface {
+  var c = fresh(96, 64)
+  var b = path.builder()
+  b.move_to(px(8), px(52))
+  b.cubic_to(px(20), px(-10), px(50), px(80), px(88), px(10))
+  let st = stroke.stroke(10).with_cap(stroke.Cap.Round).with_join(stroke.Join.Round)
+  assert(c.stroke_path(b.finish().unwrap(), yolk.paint(yolk.rgba(20, 100, 60, 220)), st).is_ok())
+  return c.into_surface()
+}
+
+pub fn scene_stroke_closed() -> yolk.Surface {
+  var c = fresh(96, 64)
+  assert(c.stroke_path(path.rect_path(yolk.rect(8, 8, 48, 56)), ink(0, 0, 0), stroke.stroke(6)).is_ok())
+  assert(c.stroke_path(path.round_rect_path(yolk.rect(52, 8, 90, 56), 10, 10), ink(180, 0, 0), stroke.stroke(3)).is_ok())
+  assert(c.stroke_path(path.oval_path(yolk.rect(20, 20, 80, 44)), ink(0, 90, 0), stroke.stroke(2).with_join(stroke.Join.Round)).is_ok())
+  return c.into_surface()
+}
+
+pub fn scene_hairlines() -> yolk.Surface {
+  var c = fresh(64, 48)
+  for i in 0..6 {
+    var b = path.builder()
+    b.move_to(px(4), px(6 + i * 7))
+    b.line_to(px(60), px(8 + i * 7) + i * 40)
+    assert(c.stroke_path(b.finish().unwrap(), ink(0, 0, 0), stroke.stroke(1).with_width_fixed(64 + i * 64)).is_ok())
+  }
+  return c.into_surface()
+}
+
+pub fn scene_dots() -> yolk.Surface {
+  var c = fresh(64, 24)
+  let kinds = [stroke.Cap.Butt, stroke.Cap.Square, stroke.Cap.Round]
+  for i in 0..3 {
+    var b = path.builder()
+    b.move_to(px(12 + i * 20), px(12))
+    b.line_to(px(12 + i * 20), px(12))
+    assert(c.stroke_path(b.finish().unwrap(), ink(0, 0, 0), stroke.stroke(12).with_cap(kinds[i])).is_ok())
+  }
+  return c.into_surface()
+}
+
+pub fn scene_transform() -> yolk.Surface {
+  var c = fresh(80, 64)
+  let base = path.rect_path(yolk.rect(-16, -10, 16, 10))
+  for i in 0..4 {
+    let m = geom.translate(px(40), px(32)).concat(geom.rotate((i * 30 + 10) * 65536)).concat(geom.scale(65536 + i * 16384, 65536))
+    assert(c.fill_path(base.transform(m), yolk.paint(yolk.rgba(200 - i * 50, 40 + i * 50, 120, 120)), path.FillRule.NonZero).is_ok())
+  }
+  return c.into_surface()
+}
+
+pub fn scene_blend_aa() -> yolk.Surface {
+  var c = fresh(64, 48)
+  c.clear(yolk.rgb(230, 230, 80))
+  assert(c.fill_circle(px(22), px(24), px(18), yolk.paint(yolk.rgb(200, 30, 30))).is_ok())
+  assert(c.fill_circle(px(40), px(24), px(18), yolk.paint(yolk.rgba(255, 255, 255, 255)).with_blend(blend.BlendMode.DstOut)).is_ok())
+  return c.into_surface()
+}
+
+pub fn scene_clipped_path() -> yolk.Surface {
+  var c = fresh(64, 64)
+  c.translate(10, -6)
+  c.clip_rect(yolk.rect(0, 8, 44, 50))
+  assert(c.fill_circle(px(-200), px(30), px(1000), ink(255, 200, 0)).is_ok())
+  assert(c.fill_circle(px(30), px(30), px(30), yolk.paint(yolk.rgba(100, 40, 160, 190))).is_ok())
+  return c.into_surface()
+}

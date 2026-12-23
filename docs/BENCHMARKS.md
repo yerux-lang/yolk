@@ -25,12 +25,30 @@ of image. Times are wall-clock milliseconds.
 cd bench && yerux lock && yerux build src/main.yx -o bench && ./bench
 ```
 
+## Phase 2: paths and strokes on a 1024 by 768 surface
+
+Same machine and build; two runs agreed to within 2 ms. The program is the same `bench/src/main.yx` (the first
+block it prints).
+
+| Step | Time |
+|---|---|
+| fill a circle of radius 380, opaque (about 454,000 pixels, 4 cubic curves) | 5 ms |
+| fill a circle of radius 300, translucent source-over | 8 ms |
+| 1,000 small paths (a quadratic curve and two lines, about 25 by 30 pixels each), one call each | 22 ms (22 microseconds per path) |
+| one thick stroke: width 40, round joins and caps, two cubic curves and one quadratic | 6 ms |
+| 200 long polylines of two segments, width 2 (each about 1,200 pixels long) | 101 ms (0.5 ms per polyline) |
+
+Interior pixels of a large shape cost almost nothing: the scan keeps one coverage sum per pixel column, and every run
+of pixels with the same coverage is blended with one call, so a fill costs in proportion to its edge length plus the
+run blends, not to its area times a per-pixel division. The polylines are the slow case because each of them has a couple of
+thousand anti-aliased pixels along a slanted border, where nearly every pixel is its own run.
+
 ## Against the budget of the plan
 
 | Budget | Measured | Verdict |
 |---|---|---|
 | fill of 1 Mpx opaque under 0.5 s | about 5 ms per Mpx | met by two orders of magnitude |
-| a typical interface frame (800 by 600) under 100 ms | one full-surface translucent fill costs 19 ms per 0.79 Mpx | rectangles are cheap; paths and text of phases 2 and 4 are the loops to measure next |
+| a typical interface frame (800 by 600) under 100 ms | one full-surface translucent fill costs 19 ms per 0.79 Mpx; 1,000 small paths cost 22 ms | met for rectangles and paths; text (phase 4) is the loop left to measure |
 
 PNG encoding is the slowest step: about 210 ms for a 0.8 Mpx image that compresses well, 630 ms for noise. It happens
 when a picture is saved, not when it is drawn, so it is not on the repaint path. Decoding takes under 100 ms for the
@@ -48,4 +66,4 @@ same images, which matters for loading assets.
 
 The plan of the design document, kept here so it is not lost: cap the default surface size lower than the library
 limit; repaint only the dirty region (Yonder already computes one); keep a coverage accumulator per row in place of
-per-pixel edges; render glyphs once into masks and cache them. None of these is needed for phase 1.
+per-pixel edges; render glyphs once into masks and cache them. None of these was needed for phases 1 and 2.

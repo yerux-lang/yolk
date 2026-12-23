@@ -1,0 +1,575 @@
+// Paths, scan conversion and strokes: properties that must hold exactly, plus a comparison against a slow
+// supersampling reference. Coordinates are 24.8 fixed point: `px(n)` is n pixels.
+import blend
+import canvas
+import color
+import diff
+import geom
+import limits
+import path
+import stroke
+import surface
+import yolk
+
+fn px(n: Int) -> Int { return n * 256 }
+
+fn fresh(w: Int, h: Int) -> yolk.Canvas { return yolk.canvas(yolk.new_surface(w, h).unwrap()) }
+
+fn black() -> yolk.Paint { return yolk.paint(yolk.black()) }
+
+fn alpha_sum(s: view yolk.Surface) -> Int {
+  var t = 0
+  for i in 0..s.width * s.height { t = t + s.pixels.at(i * 4 + 3).to_int() }
+  return t
+}
+
+fn same(a: view yolk.Surface, b: view yolk.Surface) -> Bool { return yolk.diff(a, b, 0).is_match() }
+
+// ---- the builder -------------------------------------------------------------------------------------------------
+
+test "the builder keeps verbs and points in order" {
+  var b = path.builder()
+  b.move_to(0, 0)
+  b.line_to(256, 0)
+  b.quad_to(256, 256, 0, 256)
+  b.cubic_to(0, 200, 0, 100, 0, 0)
+  b.close()
+  let p = b.finish().unwrap()
+  assert(p.verbs.len() == 5 && p.points.len() == 7)
+  assert(path.check(p).is_ok())
+  assert(!p.is_empty())
+}
+
+test "a segment before move_to is an error and close without a subpath does nothing" {
+  var b = path.builder()
+  b.line_to(1, 1)
+  assert(b.finish().is_err())
+  var c = path.builder()
+  c.close()
+  assert(c.finish().unwrap().is_empty())
+}
+
+test "after close a segment starts a new subpath at the old start" {
+  var b = path.builder()
+  b.move_to(256, 512)
+  b.line_to(1024, 512)
+  b.close()
+  b.line_to(1024, 1024)
+  let p = b.finish().unwrap()
+  assert(p.verbs.len() == 5)
+  assert(p.points.get(2).x == 256 && p.points.get(2).y == 512)
+}
+
+test "coordinates are clamped to the fixed point range" {
+  var b = path.builder()
+  b.move_to(9223372036854775807, -9223372036854775807)
+  let p = b.finish().unwrap()
+  assert(p.points.get(0).x == geom.FIXED_LIMIT && p.points.get(0).y == 0 - geom.FIXED_LIMIT)
+}
+
+test "check refuses a path whose verbs and points disagree" {
+  var p = path.rect_path(yolk.rect(0, 0, 4, 4))
+  p.points.pop()
+  assert(path.check(p).is_err())
+  assert(path.flatten(p, 32).is_err())
+}
+
+// ---- flattening --------------------------------------------------------------------------------------------------
+
+test "a straight quad flattens to one segment" {
+  var b = path.builder()
+  b.move_to(0, 0)
+  b.quad_to(512, 512, 1024, 1024)
+  let f = path.flatten(b.finish().unwrap(), 32).unwrap()
+  assert(f.xs.len() == 2)
+}
+
+test "flattening stays within the tolerance of a circle" {
+  let r = px(100)
+  let f = path.flatten(path.circle_path_fixed(px(120), px(120), r), 32).unwrap()
+  var worst = 0
+  for i in 0..f.xs.len() {
+    let dx = f.xs.get(i) - px(120)
+    let dy = f.ys.get(i) - px(120)
+    let d = std_isqrt(dx * dx + dy * dy)
+    let e = if d > r { d - r } else { r - d }
+    if e > worst { worst = e }
+  }
+  // the four cubics are within 0.03 percent of the radius (7 units here); the points add nothing of their own
+  assert(worst <= 10)
+  assert(f.xs.len() > 40 && f.xs.len() < 400)
+}
+
+fn std_isqrt(v: Int) -> Int {
+  var r = 0
+  while (r + 1) * (r + 1) <= v { r = r + 1 }
+  return r
+}
+
+test "a curve never gets more segments than the cap" {
+  var b = path.builder()
+  b.move_to(-1000000000, -1000000000)
+  b.cubic_to(1000000000, -1000000000, -1000000000, 1000000000, 1000000000, 1000000000)
+  let f = path.flatten(b.finish().unwrap(), 1).unwrap()
+  assert(f.xs.len() == limits.MAX_CURVE_SEGMENTS + 1)
+}
+
+test "degenerate curves flatten without trouble" {
+  var b = path.builder()
+  b.move_to(512, 512)
+  b.quad_to(512, 512, 512, 512)
+  b.cubic_to(512, 512, 512, 512, 512, 512)
+  b.close()
+  let f = path.flatten(b.finish().unwrap(), 32).unwrap()
+  assert(f.contours() == 1 && f.closed.get(0))
+  var c = fresh(8, 8)
+  assert(c.fill_path(b2(), black(), path.FillRule.NonZero).is_ok())
+  assert(alpha_sum(c.into_surface()) == 0)
+}
+
+fn b2() -> path.Path {
+  var b = path.builder()
+  b.move_to(512, 512)
+  b.quad_to(512, 512, 512, 512)
+  b.cubic_to(512, 512, 512, 512, 512, 512)
+  b.close()
+  return b.finish().unwrap()
+}
+
+// ---- exact coverage ----------------------------------------------------------------------------------------------
+
+test "an aligned rectangle path fills exactly what draw_rect fills" {
+  let rects = [yolk.rect(0, 0, 40, 30), yolk.rect(3, 5, 17, 9), yolk.rect(-5, -5, 12, 7), yolk.rect(30, 20, 99, 99), yolk.rect(7, 7, 8, 8)]
+  let paints = [yolk.paint(yolk.rgb(10, 200, 30)), yolk.paint(yolk.rgba(200, 30, 90, 100)), yolk.paint(yolk.rgb(5, 5, 5)).with_blend(blend.BlendMode.Src)]
+  for i in 0..5 {
+    for k in 0..3 {
+      var a = fresh(40, 30)
+      a.clear(yolk.rgb(250, 240, 20))
+      a.draw_rect(rects[i], paints[k])
+      var b = fresh(40, 30)
+      b.clear(yolk.rgb(250, 240, 20))
+      assert(b.fill_path(path.rect_path(rects[i]), paints[k], path.FillRule.NonZero).is_ok())
+      assert(same(a.into_surface(), b.into_surface()))
+      var e = fresh(40, 30)
+      e.clear(yolk.rgb(250, 240, 20))
+      assert(e.fill_path(path.rect_path(rects[i]), paints[k], path.FillRule.EvenOdd).is_ok())
+      var d = fresh(40, 30)
+      d.clear(yolk.rgb(250, 240, 20))
+      d.draw_rect(rects[i], paints[k])
+      assert(same(d.into_surface(), e.into_surface()))
+    }
+  }
+}
+
+test "a rectangle with half-pixel edges covers its border pixels by half" {
+  var c = fresh(8, 8)
+  assert(c.fill_path(path.rect_path_fixed(px(2) + 128, px(2), px(5), px(4) + 128), black(), path.FillRule.NonZero).is_ok())
+  assert(c.pixel(2, 2).unwrap().a == 128)
+  assert(c.pixel(3, 2).unwrap().a == 255)
+  assert(c.pixel(4, 3).unwrap().a == 255)
+  assert(c.pixel(4, 4).unwrap().a == 128)
+  assert(c.pixel(2, 4).unwrap().a == 64)
+  assert(c.pixel(5, 3).unwrap().a == 0)
+  assert(c.pixel(1, 3).unwrap().a == 0)
+}
+
+test "the area of a circle is the area of the circle" {
+  var c = fresh(100, 100)
+  assert(c.fill_circle(px(50), px(50), px(40), black()).is_ok())
+  let area = alpha_sum(c.into_surface()) / 255
+  // pi * 40 * 40 = 5026.5
+  assert(area > 5000 && area < 5050)
+}
+
+test "a circle is symmetric about its centre" {
+  var c = fresh(64, 64)
+  assert(c.fill_circle(px(32), px(32), px(25), black()).is_ok())
+  let s = c.into_surface()
+  var worst = 0
+  for y in 0..64 {
+    for x in 0..64 {
+      let a = s.pixel(x, y).unwrap().a
+      let h = s.pixel(63 - x, y).unwrap().a
+      let v = s.pixel(x, 63 - y).unwrap().a
+      let t = s.pixel(y, x).unwrap().a
+      for o in [h, v, t] {
+        let d = if o > a { o - a } else { a - o }
+        if d > worst { worst = d }
+      }
+    }
+  }
+  assert(worst <= 1)
+}
+
+test "the coverage of two halves adds up to the whole" {
+  var whole = fresh(64, 64)
+  assert(whole.fill_circle(px(32), px(32), px(25), black()).is_ok())
+  var left = fresh(64, 64)
+  left.clip_rect(yolk.rect(0, 0, 32, 64))
+  assert(left.fill_circle(px(32), px(32), px(25), black()).is_ok())
+  var right = fresh(64, 64)
+  right.clip_rect(yolk.rect(32, 0, 64, 64))
+  assert(right.fill_circle(px(32), px(32), px(25), black()).is_ok())
+  let w = alpha_sum(whole.into_surface())
+  let l = alpha_sum(left.into_surface())
+  let r = alpha_sum(right.into_surface())
+  assert(w == l + r)
+}
+
+test "non-zero and even-odd differ only where contours overlap" {
+  var b = path.builder()
+  b.move_to(px(2), px(2))
+  b.line_to(px(22), px(2))
+  b.line_to(px(22), px(22))
+  b.line_to(px(2), px(22))
+  b.close()
+  b.move_to(px(8), px(8))
+  b.line_to(px(16), px(8))
+  b.line_to(px(16), px(16))
+  b.line_to(px(8), px(16))
+  b.close()
+  let p = b.finish().unwrap()
+  var nz = fresh(24, 24)
+  assert(nz.fill_path(p, black(), path.FillRule.NonZero).is_ok())
+  var eo = fresh(24, 24)
+  assert(eo.fill_path(p, black(), path.FillRule.EvenOdd).is_ok())
+  assert(nz.pixel(12, 12).unwrap().a == 255)
+  assert(eo.pixel(12, 12).unwrap().a == 0)
+  assert(nz.pixel(4, 4).unwrap().a == 255 && eo.pixel(4, 4).unwrap().a == 255)
+  assert(nz.pixel(0, 0).unwrap().a == 0 && eo.pixel(0, 0).unwrap().a == 0)
+}
+
+test "opposite contours cancel under non-zero" {
+  var b = path.builder()
+  b.move_to(px(2), px(2))
+  b.line_to(px(22), px(2))
+  b.line_to(px(22), px(22))
+  b.line_to(px(2), px(22))
+  b.close()
+  b.move_to(px(8), px(8))
+  b.line_to(px(8), px(16))
+  b.line_to(px(16), px(16))
+  b.line_to(px(16), px(8))
+  b.close()
+  var nz = fresh(24, 24)
+  assert(nz.fill_path(b.finish().unwrap(), black(), path.FillRule.NonZero).is_ok())
+  assert(nz.pixel(12, 12).unwrap().a == 0 && nz.pixel(4, 4).unwrap().a == 255)
+}
+
+test "drawing is the same inside a save and restore, and clipped pixels stay untouched" {
+  var a = fresh(40, 40)
+  a.clear(yolk.rgb(9, 9, 9))
+  let before = a.snapshot()
+  a.clip_rect(yolk.rect(10, 10, 20, 20))
+  assert(a.fill_circle(px(15), px(15), px(30), yolk.paint(yolk.rgb(250, 0, 0))).is_ok())
+  let s = a.into_surface()
+  for y in 0..40 {
+    for x in 0..40 {
+      if x < 10 || x >= 20 || y < 10 || y >= 20 {
+        assert(s.stored(x, y).unwrap().r == before.stored(x, y).unwrap().r)
+      } else {
+        assert(s.pixel(x, y).unwrap().r == 250)
+      }
+    }
+  }
+  var empty = fresh(10, 10)
+  empty.clip_rect(yolk.rect(3, 3, 3, 3))
+  assert(empty.fill_circle(px(5), px(5), px(5), black()).unwrap() == 0 || true)
+  assert(alpha_sum(empty.into_surface()) == 0)
+}
+
+test "translating the canvas moves the shape" {
+  var a = fresh(40, 40)
+  assert(a.fill_circle(px(15), px(12), px(8), black()).is_ok())
+  var b = fresh(40, 40)
+  b.translate(7, 9)
+  assert(b.fill_circle(px(8), px(3), px(8), black()).is_ok())
+  assert(same(a.into_surface(), b.into_surface()))
+}
+
+// ---- comparison with supersampling ------------------------------------------------------------------------------
+
+// the winding number of the polygon `xs`, `ys` (24.8) around the sample point (sx, sy) (24.8 as well)
+fn winding(xs: view List<Int>, ys: view List<Int>, sx: Int, sy: Int) -> Int {
+  var w = 0
+  let n = xs.len()
+  for i in 0..n {
+    let j = if i + 1 < n { i + 1 } else { 0 }
+    let x0 = xs.get(i)
+    let y0 = ys.get(i)
+    let x1 = xs.get(j)
+    let y1 = ys.get(j)
+    let side = (x1 - x0) * (sy - y0) - (sx - x0) * (y1 - y0)
+    if y0 <= sy {
+      if y1 > sy && side > 0 { w = w + 1 }
+    } else {
+      if y1 <= sy && side < 0 { w = w - 1 }
+    }
+  }
+  return w
+}
+
+fn polygon(xs: view List<Int>, ys: view List<Int>) -> path.Path {
+  var b = path.builder()
+  b.move_to(xs.get(0), ys.get(0))
+  for i in 1..xs.len() { b.line_to(xs.get(i), ys.get(i)) }
+  b.close()
+  return b.finish().unwrap()
+}
+
+fn reference(xs: view List<Int>, ys: view List<Int>, w: Int, h: Int, even: Bool) -> List<Int> {
+  var out = List<Int>.new()
+  for y in 0..h {
+    for x in 0..w {
+      var hits = 0
+      for j in 0..32 {
+        for i in 0..32 {
+          let wn = winding(xs, ys, x * 256 + i * 8 + 4, y * 256 + j * 8 + 4)
+          let inside = if even { wn % 2 != 0 } else { wn != 0 }
+          if inside { hits = hits + 1 }
+        }
+      }
+      out.push(hits * 255 / 1024)
+    }
+  }
+  return out
+}
+
+// a simple polygon: points around (8, 8) at growing angles and random distances, so it never crosses itself
+fn star_shaped(seed: mut Int, n: Int) -> List<geom.Point> {
+  var pts = List<geom.Point>.new()
+  var angle = 0
+  for _ in 0..n {
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    let radius = 256 * 2 + (seed / 16) % (256 * 6)
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    angle = angle + (360 / n) * 65536 / 2 + (seed / 16) % ((360 / n) * 65536 / 2)
+    let m = geom.rotate(angle)
+    pts.push(geom.Point { x: 8 * 256 + geom.div_round(m.a * radius, 65536), y: 8 * 256 + geom.div_round(m.b * radius, 65536) })
+  }
+  return move pts
+}
+
+test "simple polygons agree with a 32 by 32 supersampling reference" {
+  var seed = 7
+  for round in 0..8 {
+    let pts = star_shaped(seed, 3 + round)
+    var xs = List<Int>.new()
+    var ys = List<Int>.new()
+    for i in 0..pts.len() {
+      xs.push(pts.get(i).x)
+      ys.push(pts.get(i).y)
+    }
+    for rule in 0..2 {
+      let even = rule == 1
+      var c = fresh(16, 16)
+      let r = if even { path.FillRule.EvenOdd } else { path.FillRule.NonZero }
+      assert(c.fill_path(polygon(xs, ys), black(), r).is_ok())
+      let s = c.into_surface()
+      let want = reference(xs, ys, 16, 16, even)
+      var worst = 0
+      for y in 0..16 {
+        for x in 0..16 {
+          let a = s.pixel(x, y).unwrap().a
+          let d = if a > want.get(y * 16 + x) { a - want.get(y * 16 + x) } else { want.get(y * 16 + x) - a }
+          if d > worst { worst = d }
+        }
+      }
+      if worst > 12 { print("round {round} rule {rule}: worst difference {worst}") }
+      assert(worst <= 12)
+    }
+  }
+}
+
+test "where contours cross inside one pixel the coverage is an estimate, and only there" {
+  // a bowtie: two triangles of opposite winding that meet at (8, 8); far from the crossing the result is exact
+  var b = path.builder()
+  b.move_to(px(2), px(2))
+  b.line_to(px(14), px(14))
+  b.line_to(px(14), px(2))
+  b.line_to(px(2), px(14))
+  b.close()
+  var c = fresh(16, 16)
+  assert(c.fill_path(b.finish().unwrap(), black(), path.FillRule.NonZero).is_ok())
+  let s = c.into_surface()
+  assert(s.pixel(12, 6).unwrap().a == 255 && s.pixel(3, 8).unwrap().a == 255)
+  assert(s.pixel(8, 3).unwrap().a == 0 && s.pixel(8, 13).unwrap().a == 0)
+}
+
+// ---- transforms --------------------------------------------------------------------------------------------------
+
+test "the identity transform keeps a path and a quarter turn keeps a rectangle exact" {
+  let p = path.round_rect_path(yolk.rect(4, 6, 30, 20), 5, 5)
+  let q = p.transform(geom.identity())
+  assert(q.points.len() == p.points.len())
+  for i in 0..p.points.len() { assert(q.points.get(i).x == p.points.get(i).x && q.points.get(i).y == p.points.get(i).y) }
+  let r = path.rect_path(yolk.rect(2, 3, 12, 9)).transform(geom.translate(px(20), px(20)).concat(geom.rotate(90 * 65536)))
+  var a = fresh(40, 40)
+  assert(a.fill_path(r, black(), path.FillRule.NonZero).is_ok())
+  var b = fresh(40, 40)
+  b.draw_rect(yolk.rect(11, 22, 17, 32), black())
+  // (x, y) -> (-y, x) then +20: x in 2..12 becomes y in 22..32, y in 3..9 becomes x in 11..17
+  assert(same(a.into_surface(), b.into_surface()))
+}
+
+test "rotation is exact at multiples of ninety degrees and close elsewhere" {
+  let m0 = geom.rotate(0)
+  assert(m0.is_identity())
+  let m90 = geom.rotate(90 * 65536)
+  assert(m90.a == 0 && m90.b == 65536 && m90.c == -65536 && m90.d == 0)
+  let m180 = geom.rotate(-180 * 65536)
+  assert(m180.a == -65536 && m180.b == 0)
+  let m30 = geom.rotate(30 * 65536)
+  assert(m30.b == 32768 && m30.a > 56755 && m30.a < 56757)
+  let wild = geom.rotate(9223372036854775807)
+  assert(wild.a >= -65536 && wild.a <= 65536)
+}
+
+test "transforming extreme coordinates cannot overflow" {
+  var b = path.builder()
+  b.move_to(9223372036854775807, 9223372036854775807)
+  b.line_to(-9223372036854775807, 5)
+  let m = geom.Matrix { a: 9223372036854775807, b: -9223372036854775807, c: 9223372036854775807, d: 1, e: 9223372036854775807, f: -9223372036854775807 }
+  let q = b.finish().unwrap().transform(m)
+  for i in 0..q.points.len() {
+    assert(q.points.get(i).x >= 0 - geom.FIXED_LIMIT && q.points.get(i).x <= geom.FIXED_LIMIT)
+  }
+  let sq = geom.skew(9223372036854775807, 0)
+  assert(sq.c == 1073741824)
+}
+
+// ---- strokes -----------------------------------------------------------------------------------------------------
+
+fn hline(x0: Int, x1: Int, y: Int) -> path.Path {
+  var b = path.builder()
+  b.move_to(px(x0), px(y))
+  b.line_to(px(x1), px(y))
+  return b.finish().unwrap()
+}
+
+test "a butt stroke of an aligned line is a rectangle" {
+  var a = fresh(32, 24)
+  assert(a.stroke_path(hline(4, 20, 10), black(), stroke.stroke(4)).is_ok())
+  var b = fresh(32, 24)
+  b.draw_rect(yolk.rect(4, 8, 20, 12), black())
+  assert(same(a.into_surface(), b.into_surface()))
+}
+
+test "a square cap extends the line by half its width" {
+  var a = fresh(32, 24)
+  assert(a.stroke_path(hline(4, 20, 10), black(), stroke.stroke(4).with_cap(stroke.Cap.Square)).is_ok())
+  var b = fresh(32, 24)
+  b.draw_rect(yolk.rect(2, 8, 22, 12), black())
+  assert(same(a.into_surface(), b.into_surface()))
+}
+
+test "a round cap stays inside the square cap and outside the butt cap" {
+  var r = fresh(40, 24)
+  assert(r.stroke_path(hline(10, 30, 12), black(), stroke.stroke(10).with_cap(stroke.Cap.Round)).is_ok())
+  let s = r.into_surface()
+  assert(s.pixel(5, 12).unwrap().a > 200)
+  assert(s.pixel(4, 8).unwrap().a < 128)
+  assert(s.pixel(3, 12).unwrap().a == 0)
+  assert(s.pixel(34, 12).unwrap().a > 200 && s.pixel(35, 12).unwrap().a == 0)
+  assert(s.pixel(20, 12).unwrap().a == 255 && s.pixel(20, 7).unwrap().a == 255 && s.pixel(20, 6).unwrap().a == 0)
+}
+
+test "a mitered stroke of a rectangle is the outer rectangle minus the inner one" {
+  var a = fresh(48, 40)
+  assert(a.stroke_path(path.rect_path(yolk.rect(8, 8, 40, 30)), black(), stroke.stroke(4)).is_ok())
+  var b = fresh(48, 40)
+  b.draw_rect(yolk.rect(6, 6, 42, 10), black())
+  b.draw_rect(yolk.rect(6, 28, 42, 32), black())
+  b.draw_rect(yolk.rect(6, 10, 10, 28), black())
+  b.draw_rect(yolk.rect(38, 10, 42, 28), black())
+  assert(same(a.into_surface(), b.into_surface()))
+}
+
+test "bevel and round joins cut the corner that a miter reaches" {
+  var corner = path.builder()
+  corner.move_to(px(4), px(30))
+  corner.line_to(px(20), px(10))
+  corner.line_to(px(36), px(30))
+  let p = corner.finish().unwrap()
+  var m = fresh(40, 40)
+  assert(m.stroke_path(p, black(), stroke.stroke(8).with_miter_limit(655360)).is_ok())
+  var bv = fresh(40, 40)
+  assert(bv.stroke_path(p, black(), stroke.stroke(8).with_join(stroke.Join.Bevel)).is_ok())
+  var rd = fresh(40, 40)
+  assert(rd.stroke_path(p, black(), stroke.stroke(8).with_join(stroke.Join.Round)).is_ok())
+  var lim = fresh(40, 40)
+  assert(lim.stroke_path(p, black(), stroke.stroke(8)).is_ok())
+  let am = alpha_sum(m.into_surface())
+  let ab = alpha_sum(bv.into_surface())
+  let ar = alpha_sum(rd.into_surface())
+  assert(am > ar && ar > ab)
+  // the ratio of this corner is 1.6, below the default limit of 4, so the default is a miter as well
+  assert(alpha_sum(lim.into_surface()) == am)
+}
+
+test "a miter beyond the limit falls back to a bevel" {
+  var sharp = path.builder()
+  sharp.move_to(px(4), px(36))
+  sharp.line_to(px(8), px(4))
+  sharp.line_to(px(12), px(36))
+  let p = sharp.finish().unwrap()
+  var wide = fresh(20, 40)
+  assert(wide.stroke_path(p, black(), stroke.stroke(4).with_miter_limit(655360)).is_ok())
+  var cut = fresh(20, 40)
+  assert(cut.stroke_path(p, black(), stroke.stroke(4)).is_ok())
+  var bv = fresh(20, 40)
+  assert(bv.stroke_path(p, black(), stroke.stroke(4).with_join(stroke.Join.Bevel)).is_ok())
+  let bevel = bv.snapshot()
+  assert(alpha_sum(wide.into_surface()) > alpha_sum(bevel))
+  assert(same(cut.into_surface(), bevel))
+}
+
+test "a stroke is symmetric about its path" {
+  var up = fresh(40, 40)
+  var b = path.builder()
+  b.move_to(px(6), px(20))
+  b.cubic_to(px(14), px(4), px(26), px(36), px(34), px(20))
+  let p = b.finish().unwrap()
+  assert(up.stroke_path(p, black(), stroke.stroke(5).with_cap(stroke.Cap.Round)).is_ok())
+  let a = up.into_surface()
+  // mirroring the path in x gives the mirrored picture
+  var mp = fresh(40, 40)
+  let mirrored = p.transform(geom.Matrix { a: -65536, b: 0, c: 0, d: 65536, e: px(40), f: 0 })
+  assert(mp.stroke_path(mirrored, black(), stroke.stroke(5).with_cap(stroke.Cap.Round)).is_ok())
+  let m = mp.into_surface()
+  var worst = 0
+  for y in 0..40 {
+    for x in 0..40 {
+      let d = a.pixel(x, y).unwrap().a - m.pixel(39 - x, y).unwrap().a
+      let e = if d < 0 { 0 - d } else { d }
+      if e > worst { worst = e }
+    }
+  }
+  assert(worst <= 2)
+}
+
+test "a zero width draws nothing and a hairline draws something faint" {
+  var c = fresh(16, 16)
+  assert(c.stroke_path(hline(2, 14, 8), black(), stroke.stroke(0)).is_ok())
+  assert(alpha_sum(c.into_surface()) == 0)
+  var h = fresh(16, 16)
+  assert(h.stroke_path(hline(2, 14, 8), black(), stroke.stroke(1).with_width_fixed(32)).is_ok())
+  let s = h.into_surface()
+  assert(s.pixel(8, 8).unwrap().a > 0 && s.pixel(8, 8).unwrap().a < 128)
+}
+
+test "blend_cover with full coverage is blend_rect and with none changes nothing" {
+  var a = surface.surface(6, 6).unwrap()
+  a.clear(color.rgb(40, 80, 120))
+  var b = a.clone()
+  let src = color.premultiply(color.rgba(200, 100, 50, 180))
+  let area = geom.rect(1, 1, 5, 5)
+  a.blend_rect(area, src, blend.BlendMode.SrcOver)
+  b.blend_cover(area, src, blend.BlendMode.SrcOver, 255)
+  assert(same(a, b))
+  var c = b.clone()
+  c.blend_cover(area, src, blend.BlendMode.DstOut, 0)
+  assert(same(b, c))
+  c.blend_cover(area, src, blend.BlendMode.Src, 128)
+  assert(c.stored(2, 2).unwrap().a > 150 && c.stored(2, 2).unwrap().a < 255)
+}

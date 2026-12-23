@@ -35,6 +35,38 @@ pixel of the one-pixel line becomes an `n` by `n` square (top-left corner `n / 2
 is blended once per pixel, so translucent thick lines have no dark joints. `with_blend(mode)` picks another
 `BlendMode`: `SrcOver`, `Src`, `Clear`, `DstIn`, `DstOut`.
 
+## Paths, fills and strokes
+
+Path coordinates are 24.8 fixed point: 256 units to a pixel, so `px * 256`. A `PathBuilder` collects the verbs;
+`finish()` returns `Err` for a segment before `move_to` or a path over the caps. `fill_path` takes a rule
+(`NonZero` or `EvenOdd`) and anti-aliases the edge; `stroke_path` takes a `Stroke` with a width, a join and a cap.
+
+```yerux
+import yolk
+import yolk.path
+import yolk.stroke
+
+fn blob() -> yolk.Surface {
+  var c = yolk.canvas(yolk.new_surface(96, 64).unwrap())
+  c.clear(yolk.white())
+  var b = path.builder()
+  b.move_to(8 * 256, 40 * 256)
+  b.quad_to(8 * 256, 4 * 256, 40 * 256, 8 * 256)
+  b.cubic_to(76 * 256, 4 * 256, 90 * 256, 40 * 256, 52 * 256, 56 * 256)
+  b.close()
+  let shape = b.finish().unwrap()
+  let _ = c.fill_path(shape, yolk.paint(yolk.rgb(40, 120, 190)), path.FillRule.NonZero)
+  let pen = stroke.stroke(4).with_join(stroke.Join.Round).with_cap(stroke.Cap.Round)
+  let _ = c.stroke_path(shape, yolk.paint(yolk.black()), pen)
+  return c.into_surface()
+}
+```
+
+`oval_path`, `round_rect_path` and `rect_path` make ready-made shapes from pixel rectangles (`fill_oval`,
+`fill_circle` and `fill_round_rect` draw them directly). `Path.transform(matrix)` applies a `geom.Matrix` built from
+`translate`, `scale`, `rotate` (16.16 degrees), `skew` and `concat`; stroke widths are in device pixels, so transform
+first. Every call returns a `Result`: `Err` means the path or the width is over a cap and nothing was drawn.
+
 ## Clip, translate, save and restore
 
 `translate(dx, dy)` moves the origin by whole pixels. `clip_rect(r)` narrows the clip to `r` in the translated

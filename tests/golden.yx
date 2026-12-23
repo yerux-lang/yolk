@@ -1,5 +1,6 @@
 // Every scene compared with its golden PNG, pixel by pixel, tolerance 0. Update flow, after reviewing the images:
 //   YOLK_UPDATE_GOLDENS=1 yerux test tests/golden.yx
+import pathscenes
 import scenes
 
 test "golden solid" { scenes.check_golden("solid", scenes.scene_solid()) }
@@ -17,3 +18,19 @@ test "golden checker" { scenes.check_golden("checker", scenes.scene_checker()) }
 test "golden ramp" { scenes.check_golden("ramp", scenes.scene_ramp()) }
 test "golden alpha over checker" { scenes.check_golden("alpha_over_checker", scenes.scene_alpha_over_checker()) }
 test "golden far lines" { scenes.check_golden("far_lines", scenes.scene_far_lines()) }
+test "golden path circle" { scenes.check_golden("path_circle", pathscenes.scene_circle()) }
+test "golden path circle offset" { scenes.check_golden("path_circle_offset", pathscenes.scene_circle_offset()) }
+test "golden path ovals" { scenes.check_golden("path_ovals", pathscenes.scene_ovals()) }
+test "golden path star nonzero" { scenes.check_golden("path_star_nonzero", pathscenes.scene_star_nonzero()) }
+test "golden path star evenodd" { scenes.check_golden("path_star_evenodd", pathscenes.scene_star_evenodd()) }
+test "golden path curves" { scenes.check_golden("path_curves", pathscenes.scene_curves()) }
+test "golden path subpixel rect" { scenes.check_golden("path_subpixel_rect", pathscenes.scene_subpixel_rect()) }
+test "golden path joins" { scenes.check_golden("path_joins", pathscenes.scene_joins()) }
+test "golden path caps" { scenes.check_golden("path_caps", pathscenes.scene_caps()) }
+test "golden path stroke curve" { scenes.check_golden("path_stroke_curve", pathscenes.scene_stroke_curve()) }
+test "golden path stroke closed" { scenes.check_golden("path_stroke_closed", pathscenes.scene_stroke_closed()) }
+test "golden path hairlines" { scenes.check_golden("path_hairlines", pathscenes.scene_hairlines()) }
+test "golden path dots" { scenes.check_golden("path_dots", pathscenes.scene_dots()) }
+test "golden path transform" { scenes.check_golden("path_transform", pathscenes.scene_transform()) }
+test "golden path blend aa" { scenes.check_golden("path_blend_aa", pathscenes.scene_blend_aa()) }
+test "golden path clipped path" { scenes.check_golden("path_clipped_path", pathscenes.scene_clipped_path()) }
