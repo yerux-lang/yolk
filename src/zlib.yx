@@ -1,0 +1,487 @@
+// zlib: RFC 1950 and RFC 1951 written for Yolk. `deflate_zlib` uses LZ77 with hash chains and the fixed Huffman
+// code (or stored blocks when that does not shrink the data); `inflate_zlib` reads every block type and refuses
+// hostile streams: every read is bounds checked, the output is capped before it grows, and the Adler-32 and the
+// end of the stream are verified.
+
+const WINDOW: Int = 32768
+const HASH_SIZE: Int = 32768
+const MAX_CHAIN: Int = 24
+const MAX_MATCH: Int = 258
+
+fn pow2_table() -> List<Int> {
+  var t = List<Int>.new()
+  var v = 1
+  for _ in 0..62 {
+    t.push(v)
+    v = v * 2
+  }
+  return move t
+}
+
+/// Adler-32 of `data` (RFC 1950).
+pub fn adler32(data: view [UInt8]) -> Int {
+  var a = 1
+  var b = 0
+  var i = 0
+  let n = data.len()
+  while i < n {
+    // 5552 bytes at most before the sums can exceed 2^32 in the reference formulation; the cap keeps both small
+    let stop = if n - i > 5552 { i + 5552 } else { n }
+    while i < stop {
+      a = a + data[i].to_int()
+      b = b + a
+      i = i + 1
+    }
+    a = a % 65521
+    b = b % 65521
+  }
+  return b * 65536 + a
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// deflate
+
+struct BitWriter { acc: Int, n: Int, pow: List<Int> }
+
+impl BitWriter {
+  // `value` must be below 2^count and count at most 16
+  fn put(mut self, out: mut List<UInt8>, value: Int, count: Int) {
+    self.acc = self.acc + value * self.pow.at(self.n)
+    self.n = self.n + count
+    while self.n >= 8 {
+      out.push((self.acc % 256).to_uint8())
+      self.acc = self.acc / 256
+      self.n = self.n - 8
+    }
+  }
+  fn flush(mut self, out: mut List<UInt8>) {
+    if self.n > 0 {
+      out.push((self.acc % 256).to_uint8())
+      self.acc = 0
+      self.n = 0
+    }
+  }
+}
+
+fn reverse_bits(value: Int, width: Int) -> Int {
+  var v = value
+  var r = 0
+  for _ in 0..width {
+    r = r * 2 + v % 2
+    v = v / 2
+  }
+  return r
+}
+
+fn length_bases() -> List<Int> {
+  var t = List<Int>.new()
+  for v in [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258] { t.push(v) }
+  return move t
+}
+
+fn length_extras() -> List<Int> {
+  var t = List<Int>.new()
+  for v in [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0] { t.push(v) }
+  return move t
+}
+
+fn dist_bases() -> List<Int> {
+  var t = List<Int>.new()
+  for v in [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577] { t.push(v) }
+  return move t
+}
+
+fn dist_extras() -> List<Int> {
+  var t = List<Int>.new()
+  for v in [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13] { t.push(v) }
+  return move t
+}
+
+struct Fixed {
+  lit_code: List<Int>,
+  lit_len: List<Int>,
+  len_sym: List<Int>,
+  len_base: List<Int>,
+  len_extra: List<Int>,
+  dist_base: List<Int>,
+  dist_extra: List<Int>,
+}
+
+fn fixed_tables() -> Fixed {
+  var lit_code = List<Int>.new()
+  var lit_len = List<Int>.new()
+  for sym in 0..288 {
+    var code = 0
+    var len = 8
+    if sym < 144 {
+      code = 48 + sym
+    } else if sym < 256 {
+      code = 400 + sym - 144
+      len = 9
+    } else if sym < 280 {
+      code = sym - 256
+      len = 7
+    } else {
+      code = 192 + sym - 280
+    }
+    lit_code.push(reverse_bits(code, len))
+    lit_len.push(len)
+  }
+  let bases = length_bases()
+  var len_sym = List<Int>.new()
+  for l in 0..259 {
+    var s = 0
+    for c in 0..29 {
+      if bases.at(c) <= l { s = c }
+    }
+    len_sym.push(s)
+  }
+  return Fixed {
+    lit_code: move lit_code,
+    lit_len: move lit_len,
+    len_sym: move len_sym,
+    len_base: move bases,
+    len_extra: length_extras(),
+    dist_base: dist_bases(),
+    dist_extra: dist_extras(),
+  }
+}
+
+fn emit_literal(w: mut BitWriter, out: mut List<UInt8>, t: view Fixed, sym: Int) {
+  w.put(out, t.lit_code.at(sym), t.lit_len.at(sym))
+}
+
+fn emit_match(w: mut BitWriter, out: mut List<UInt8>, t: view Fixed, length: Int, dist: Int) {
+  let lc = t.len_sym.at(length)
+  w.put(out, t.lit_code.at(257 + lc), t.lit_len.at(257 + lc))
+  let le = t.len_extra.at(lc)
+  if le > 0 { w.put(out, length - t.len_base.at(lc), le) }
+  var dc = 29
+  while t.dist_base.at(dc) > dist { dc = dc - 1 }
+  w.put(out, reverse_bits(dc, 5), 5)
+  let de = t.dist_extra.at(dc)
+  if de > 0 { w.put(out, dist - t.dist_base.at(dc), de) }
+}
+
+fn hash3(data: view [UInt8], i: Int) -> Int {
+  let v = (data[i].to_int() * 256 + data[i + 1].to_int()) * 256 + data[i + 2].to_int()
+  return (v * 2654435761 / 4096) % HASH_SIZE
+}
+
+fn stored_blocks(data: view [UInt8], out: mut List<UInt8>) {
+  let n = data.len()
+  var i = 0
+  if n == 0 {
+    for b in [1, 0, 0, 255, 255] { out.push(b.to_uint8()) }
+    return
+  }
+  while i < n {
+    let take = if n - i > 65535 { 65535 } else { n - i }
+    let last = i + take >= n
+    out.push(if last { 1u8 } else { 0u8 })
+    out.push((take % 256).to_uint8())
+    out.push((take / 256).to_uint8())
+    out.push(((65535 - take) % 256).to_uint8())
+    out.push(((65535 - take) / 256).to_uint8())
+    for k in 0..take { out.push(data[i + k]) }
+    i = i + take
+  }
+}
+
+/// Raw deflate (RFC 1951) of `data`: one fixed-Huffman block, or stored blocks when that is not smaller.
+pub fn deflate(data: view [UInt8]) -> List<UInt8> {
+  let t = fixed_tables()
+  let n = data.len()
+  var out = List<UInt8>.new()
+  var w = BitWriter { acc: 0, n: 0, pow: pow2_table() }
+  w.put(out, 1, 1)
+  w.put(out, 1, 2)
+  var head = List<Int>.new()
+  var prev = List<Int>.new()
+  for _ in 0..HASH_SIZE { head.push(-1) }
+  for _ in 0..WINDOW { prev.push(-1) }
+  var i = 0
+  while i < n {
+    var best_len = 0
+    var best_dist = 0
+    var h = 0
+    if i + 2 < n {
+      h = hash3(data, i)
+      var cand = head.at(h)
+      var chain = 0
+      let max_len = if n - i < MAX_MATCH { n - i } else { MAX_MATCH }
+      while cand >= 0 && i - cand < WINDOW && chain < MAX_CHAIN {
+        var l = 0
+        while l < max_len && data[cand + l] == data[i + l] { l = l + 1 }
+        if l > best_len {
+          best_len = l
+          best_dist = i - cand
+          if l == max_len { break }
+        }
+        let next = prev.at(cand % WINDOW)
+        if next >= cand { break }
+        cand = next
+        chain = chain + 1
+      }
+    }
+    var advance = 1
+    if best_len >= 3 {
+      emit_match(w, out, t, best_len, best_dist)
+      advance = best_len
+    } else {
+      emit_literal(w, out, t, data[i].to_int())
+    }
+    var k = 0
+    while k < advance {
+      let p = i + k
+      if p + 2 < n {
+        let hp = if k == 0 && best_len < 3 { h } else { hash3(data, p) }
+        prev.set(p % WINDOW, head.at(hp))
+        head.set(hp, p)
+      }
+      k = k + 1
+    }
+    i = i + advance
+  }
+  emit_literal(w, out, t, 256)
+  w.flush(out)
+  if out.len() >= n + 5 * (n / 65535 + 1) {
+    var stored = List<UInt8>.new()
+    stored_blocks(data, stored)
+    return move stored
+  }
+  return move out
+}
+
+/// A zlib stream (RFC 1950) holding `data`.
+pub fn deflate_zlib(data: view [UInt8]) -> List<UInt8> {
+  var out = List<UInt8>.new()
+  out.push(120u8)
+  out.push(1u8)
+  let body = deflate(data)
+  for i in 0..body.len() { out.push(body.at(i)) }
+  let a = adler32(data)
+  out.push((a / 16777216 % 256).to_uint8())
+  out.push((a / 65536 % 256).to_uint8())
+  out.push((a / 256 % 256).to_uint8())
+  out.push((a % 256).to_uint8())
+  return move out
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// inflate
+
+struct Bits { pos: Int, acc: Int, n: Int, pow: List<Int> }
+
+fn refill(b: mut Bits, data: view [UInt8]) {
+  while b.n <= 48 && b.pos < data.len() {
+    b.acc = b.acc + data[b.pos].to_int() * b.pow.at(b.n)
+    b.pos = b.pos + 1
+    b.n = b.n + 8
+  }
+}
+
+fn take(b: mut Bits, data: view [UInt8], count: Int) -> Result<Int, String> {
+  if count == 0 { return Ok(0) }
+  if b.n < count { refill(b, data) }
+  if b.n < count { return Err(String.from("truncated deflate stream")) }
+  let p = b.pow.at(count)
+  let v = b.acc % p
+  b.acc = b.acc / p
+  b.n = b.n - count
+  return Ok(v)
+}
+
+struct Huff { table: List<Int>, bits: Int }
+
+fn build_huff(lengths: view List<Int>, count: Int) -> Result<Huff, String> {
+  var per = List<Int>.new()
+  for _ in 0..16 { per.push(0) }
+  var max_len = 0
+  for s in 0..count {
+    let l = lengths.at(s)
+    per.set(l, per.at(l) + 1)
+    if l > max_len { max_len = l }
+  }
+  per.set(0, 0)
+  var left = 1
+  for l in 1..16 {
+    left = left * 2 - per.at(l)
+    if left < 0 { return Err(String.from("over-subscribed Huffman code")) }
+  }
+  var size = 1
+  for _ in 0..max_len { size = size * 2 }
+  var table = List<Int>.new()
+  for _ in 0..size { table.push(0) }
+  var next = List<Int>.new()
+  var code = 0
+  next.push(0)
+  for l in 1..16 {
+    code = (code + per.at(l - 1)) * 2
+    next.push(code)
+  }
+  for s in 0..count {
+    let l = lengths.at(s)
+    if l > 0 {
+      let c = next.at(l)
+      next.set(l, c + 1)
+      let r = reverse_bits(c, l)
+      var step = 1
+      for _ in 0..l { step = step * 2 }
+      var idx = r
+      while idx < size {
+        table.set(idx, s * 16 + l)
+        idx = idx + step
+      }
+    }
+  }
+  return Ok(Huff { table: move table, bits: max_len })
+}
+
+fn decode_sym(b: mut Bits, data: view [UInt8], h: view Huff) -> Result<Int, String> {
+  if h.bits == 0 { return Err(String.from("invalid Huffman code")) }
+  if b.n < h.bits { refill(b, data) }
+  let e = h.table.at(b.acc % b.pow.at(h.bits))
+  if e == 0 { return Err(String.from("invalid Huffman code")) }
+  let l = e % 16
+  if l > b.n { return Err(String.from("truncated deflate stream")) }
+  b.acc = b.acc / b.pow.at(l)
+  b.n = b.n - l
+  return Ok(e / 16)
+}
+
+fn fixed_huffs() -> Result<(Huff, Huff), String> {
+  var l = List<Int>.new()
+  for s in 0..288 {
+    l.push(if s < 144 { 8 } else if s < 256 { 9 } else if s < 280 { 7 } else { 8 })
+  }
+  var d = List<Int>.new()
+  for _ in 0..30 { d.push(5) }
+  return Ok((build_huff(l, 288)?, build_huff(d, 30)?))
+}
+
+fn read_dynamic(b: mut Bits, data: view [UInt8]) -> Result<(Huff, Huff), String> {
+  let hlit = take(b, data, 5)? + 257
+  let hdist = take(b, data, 5)? + 1
+  let hclen = take(b, data, 4)? + 4
+  if hlit > 286 || hdist > 30 { return Err(String.from("bad dynamic block header")) }
+  let order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+  var cl = List<Int>.new()
+  for _ in 0..19 { cl.push(0) }
+  for i in 0..hclen { cl.set(order[i], take(b, data, 3)?) }
+  let ch = build_huff(cl, 19)?
+  var lengths = List<Int>.new()
+  let total = hlit + hdist
+  while lengths.len() < total {
+    let sym = decode_sym(b, data, ch)?
+    if sym < 16 {
+      lengths.push(sym)
+    } else {
+      var rep = 0
+      var value = 0
+      if sym == 16 {
+        if lengths.is_empty() { return Err(String.from("repeat with no previous length")) }
+        value = lengths.at(lengths.len() - 1)
+        rep = 3 + take(b, data, 2)?
+      } else if sym == 17 {
+        rep = 3 + take(b, data, 3)?
+      } else {
+        rep = 11 + take(b, data, 7)?
+      }
+      if lengths.len() + rep > total { return Err(String.from("code lengths overflow the block header")) }
+      for _ in 0..rep { lengths.push(value) }
+    }
+  }
+  if lengths.at(256) == 0 { return Err(String.from("block without an end-of-block code")) }
+  var ll = List<Int>.new()
+  var dl = List<Int>.new()
+  for i in 0..hlit { ll.push(lengths.at(i)) }
+  for i in 0..hdist { dl.push(lengths.at(hlit + i)) }
+  return Ok((build_huff(ll, hlit)?, build_huff(dl, hdist)?))
+}
+
+fn inflate_block(b: mut Bits, data: view [UInt8], out: mut List<UInt8>, max_out: Int, lit: view Huff, dist: view Huff, t: view Fixed) -> Result<Int, String> {
+  while true {
+    let sym = decode_sym(b, data, lit)?
+    if sym < 256 {
+      if out.len() >= max_out { return Err(String.from("decompressed data exceeds the limit")) }
+      out.push(sym.to_uint8())
+    } else if sym == 256 {
+      return Ok(0)
+    } else {
+      if sym > 285 { return Err(String.from("invalid length code")) }
+      let lc = sym - 257
+      let length = t.len_base.at(lc) + take(b, data, t.len_extra.at(lc))?
+      let dc = decode_sym(b, data, dist)?
+      if dc > 29 { return Err(String.from("invalid distance code")) }
+      let d = t.dist_base.at(dc) + take(b, data, t.dist_extra.at(dc))?
+      if d > out.len() { return Err(String.from("distance reaches before the start of the data")) }
+      if length > max_out - out.len() { return Err(String.from("decompressed data exceeds the limit")) }
+      let from = out.len() - d
+      for k in 0..length { out.push(out.at(from + k)) }
+    }
+  }
+  return Ok(0)
+}
+
+/// Decompress the raw deflate stream that starts at `start`; returns the bytes and the index of the first input byte
+/// after the stream. Fails with an error message when the stream is
+/// malformed or truncated, or when it would produce more than `max_out` bytes (nothing beyond the cap is written).
+pub fn inflate(data: view [UInt8], start: Int, max_out: Int) -> Result<(List<UInt8>, Int), String> {
+  if start < 0 || start > data.len() { return Err(String.from("start outside the data")) }
+  if max_out < 0 { return Err(String.from("negative output limit")) }
+  var b = Bits { pos: start, acc: 0, n: 0, pow: pow2_table() }
+  var out = List<UInt8>.new()
+  let t = fixed_tables()
+  var fixed_ready = false
+  var fixed_lit = Huff { table: List<Int>.new(), bits: 0 }
+  var fixed_dist = Huff { table: List<Int>.new(), bits: 0 }
+  var last = false
+  while !last {
+    last = take(b, data, 1)? == 1
+    let kind = take(b, data, 2)?
+    if kind == 0 {
+      let drop = b.n % 8
+      let _ = take(b, data, drop)?
+      let len = take(b, data, 16)?
+      let nlen = take(b, data, 16)?
+      if len + nlen != 65535 { return Err(String.from("stored block length mismatch")) }
+      if len > max_out - out.len() { return Err(String.from("decompressed data exceeds the limit")) }
+      for _ in 0..len { out.push(take(b, data, 8)?.to_uint8()) }
+    } else if kind == 1 {
+      if !fixed_ready {
+        let (a, d) = fixed_huffs()?
+        fixed_lit = move a
+        fixed_dist = move d
+        fixed_ready = true
+      }
+      let _ = inflate_block(b, data, out, max_out, fixed_lit, fixed_dist, t)?
+    } else if kind == 2 {
+      let (a, d) = read_dynamic(b, data)?
+      let _ = inflate_block(b, data, out, max_out, a, d, t)?
+    } else {
+      return Err(String.from("invalid block type"))
+    }
+  }
+  let drop = b.n % 8
+  let _ = take(b, data, drop)?
+  return Ok((move out, b.pos - b.n / 8))
+}
+
+/// Decompress a zlib stream (RFC 1950) that must fill `data` exactly: header, deflate stream and Adler-32 are
+/// verified, and nothing may follow. At most `max_out` bytes are produced.
+pub fn inflate_zlib(data: view [UInt8], max_out: Int) -> Result<List<UInt8>, String> {
+  if data.len() < 6 { return Err(String.from("zlib stream too short")) }
+  let cmf = data[0].to_int()
+  let flg = data[1].to_int()
+  if cmf % 16 != 8 || cmf / 16 > 7 { return Err(String.from("unsupported zlib compression method")) }
+  if (cmf * 256 + flg) % 31 != 0 { return Err(String.from("bad zlib header checksum")) }
+  if flg / 32 % 2 != 0 { return Err(String.from("zlib preset dictionary not supported")) }
+  let (body, at) = inflate(data, 2, max_out)?
+  if at + 4 > data.len() { return Err(String.from("zlib stream lacks its Adler-32")) }
+  var want = 0
+  for k in 0..4 { want = want * 256 + data[at + k].to_int() }
+  if at + 4 != data.len() { return Err(String.from("data after the zlib stream")) }
+  if adler32(body) != want { return Err(String.from("Adler-32 mismatch")) }
+  return Ok(move body)
+}

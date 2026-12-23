@@ -1,0 +1,170 @@
+// canvas: the drawing API. A canvas owns its surface (a borrow cannot be stored in a struct), keeps a clip
+// rectangle and an integer translation, and a stack that `save` and `restore` push and pop. Drawing is
+// deterministic: the same calls always produce the same bytes.
+import blend
+import color
+import geom
+import limits
+import paint
+import surface
+
+struct State { clip: geom.Rect, tx: Int, ty: Int }
+
+/// A drawing context over one surface. Build it with `canvas`; take the surface back with `into_surface`.
+pub struct Canvas {
+  target: List<surface.Surface>,
+  clip: geom.Rect,
+  tx: Int,
+  ty: Int,
+  saved: List<State>,
+}
+
+/// A canvas that draws into `target`, with the clip covering the whole surface and no translation. The canvas
+/// takes ownership; `into_surface` gives the surface back.
+pub fn canvas(target: surface.Surface) -> Canvas {
+  let bounds = target.bounds()
+  var holder = List<surface.Surface>.new()
+  holder.push(move target)
+  return Canvas { target: move holder, clip: bounds, tx: 0, ty: 0, saved: List<State>.new() }
+}
+
+impl Canvas {
+  /// The width of the surface in pixels.
+  fn width(view self) -> Int { return self.target.at(0).width }
+
+  /// The height of the surface in pixels.
+  fn height(view self) -> Int { return self.target.at(0).height }
+
+  /// Give the surface back, consuming the canvas.
+  fn into_surface(self) -> surface.Surface { return self.target.pop() }
+
+  /// A copy of the surface as drawn so far.
+  fn snapshot(view self) -> surface.Surface { return self.target.at(0).clone() }
+
+  /// The pixel at (`x`, `y`) of the surface (device coordinates, straight alpha), or None outside.
+  fn pixel(view self, x: Int, y: Int) -> Option<color.Color> { return self.target.at(0).pixel(x, y) }
+
+  /// Save the clip and the translation. Fails when the stack already holds `limits.MAX_SAVE_DEPTH` states.
+  fn save(mut self) -> Result<Int, String> {
+    if self.saved.len() >= limits.MAX_SAVE_DEPTH {
+      return Err("save depth above {limits.MAX_SAVE_DEPTH}")
+    }
+    self.saved.push(State { clip: self.clip, tx: self.tx, ty: self.ty })
+    return Ok(self.saved.len())
+  }
+
+  /// Restore the last saved clip and translation. Returns false (and changes nothing) when nothing is saved.
+  fn restore(mut self) -> Bool {
+    if self.saved.is_empty() { return false }
+    let s = self.saved.pop()
+    self.clip = s.clip
+    self.tx = s.tx
+    self.ty = s.ty
+    return true
+  }
+
+  /// How many states `save` has pushed.
+  fn save_depth(view self) -> Int { return self.saved.len() }
+
+  /// Move the origin by (`dx`, `dy`) whole pixels. The accumulated translation is clamped to
+  /// plus or minus `limits.MAX_COORD`.
+  fn translate(mut self, dx: Int, dy: Int) {
+    self.tx = geom.clamp_coord(self.tx + geom.clamp_coord(dx))
+    self.ty = geom.clamp_coord(self.ty + geom.clamp_coord(dy))
+  }
+
+  /// Narrow the clip to `r` (in the current, translated coordinates). The clip never grows until `restore`.
+  fn clip_rect(mut self, r: view geom.Rect) {
+    self.clip = self.clip.intersect(r.offset(self.tx, self.ty))
+  }
+
+  /// The clip in device coordinates (an empty rectangle when nothing can be drawn).
+  fn clip_bounds(view self) -> geom.Rect { return self.clip }
+
+  /// Fill the clip with `c` (straight alpha), replacing what was there.
+  fn clear(mut self, c: view color.Color) {
+    let p = color.premultiply(c)
+    self.target.at(0).blend_rect(self.clip, p, blend.BlendMode.Src)
+  }
+
+  /// Fill the rectangle `r` (current coordinates) with the paint, clipped to the clip.
+  fn draw_rect(mut self, r: view geom.Rect, p: view paint.Paint) {
+    let area = r.offset(self.tx, self.ty).intersect(self.clip)
+    if area.is_empty() { return }
+    let src = color.premultiply(p.color)
+    self.target.at(0).blend_rect(area, src, p.blend)
+  }
+
+  /// Draw the line from (`x0`, `y0`) to (`x1`, `y1`), both ends included. The pixels come from the integer line
+  /// algorithm; with a paint width `w` above 1 every pixel of that line is replaced by a `w` by `w` square whose
+  /// top-left corner is `w / 2` pixels up and to the left, and the union of the squares is blended once per
+  /// pixel (so a translucent thick line has no darker joints).
+  fn draw_line(mut self, x0: Int, y0: Int, x1: Int, y1: Int, p: view paint.Paint) {
+    let w = if p.width < 1 { 1 } else if p.width > limits.MAX_LINE_WIDTH { limits.MAX_LINE_WIDTH } else { p.width }
+    let half = w / 2
+    let ax = geom.clamp_coord(x0) + self.tx
+    let ay = geom.clamp_coord(y0) + self.ty
+    let bx = geom.clamp_coord(x1) + self.tx
+    let by = geom.clamp_coord(y1) + self.ty
+    // the pixels the stamped squares can reach, inside the clip
+    let reach = geom.Rect {
+      left: (if ax < bx { ax } else { bx }) - half,
+      top: (if ay < by { ay } else { by }) - half,
+      right: (if ax > bx { ax } else { bx }) - half + w + 1,
+      bottom: (if ay > by { ay } else { by }) - half + w + 1,
+    }
+    let area = reach.intersect(self.clip)
+    if area.is_empty() { return }
+    let rows = area.bottom - area.top
+    var lo = List<Int>.new()
+    var hi = List<Int>.new()
+    for _ in 0..rows {
+      lo.push(area.right)
+      hi.push(area.left)
+    }
+    let dx = if bx > ax { bx - ax } else { ax - bx }
+    let dy = if by > ay { by - ay } else { ay - by }
+    let sx = if ax < bx { 1 } else { 0 - 1 }
+    let sy = if ay < by { 1 } else { 0 - 1 }
+    var err = dx - dy
+    var x = ax
+    var y = ay
+    while true {
+      // rows of the square stamped at (x, y), and its columns
+      var r0 = y - half
+      var r1 = y - half + w
+      if r0 < area.top { r0 = area.top }
+      if r1 > area.bottom { r1 = area.bottom }
+      if r0 < r1 {
+        var c0 = x - half
+        var c1 = x - half + w
+        if c0 < area.left { c0 = area.left }
+        if c1 > area.right { c1 = area.right }
+        if c0 < c1 {
+          for row in r0..r1 {
+            let k = row - area.top
+            if c0 < lo.at(k) { lo.set(k, c0) }
+            if c1 > hi.at(k) { hi.set(k, c1) }
+          }
+        }
+      }
+      if x == bx && y == by { break }
+      let e2 = 2 * err
+      if e2 > 0 - dy {
+        err = err - dy
+        x = x + sx
+      }
+      if e2 < dx {
+        err = err + dx
+        y = y + sy
+      }
+    }
+    let src = color.premultiply(p.color)
+    for k in 0..rows {
+      if lo.at(k) < hi.at(k) {
+        let span = geom.Rect { left: lo.at(k), top: area.top + k, right: hi.at(k), bottom: area.top + k + 1 }
+        self.target.at(0).blend_rect(span, src, p.blend)
+      }
+    }
+  }
+}

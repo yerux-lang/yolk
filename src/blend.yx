@@ -1,0 +1,33 @@
+// blend: the Porter-Duff operators Yolk supports, on premultiplied channels. Blending happens directly in sRGB
+// (non-linear) space; there is no color management.
+import color
+
+/// How a source pixel combines with the destination pixel.
+pub enum BlendMode {
+  /// The source covers the destination: `s + d * (1 - sa)`.
+  SrcOver,
+  /// The source replaces the destination.
+  Src,
+  /// The destination becomes transparent.
+  Clear,
+  /// The destination keeps only what the source alpha covers: `d * sa`.
+  DstIn,
+  /// The destination keeps only what the source alpha does not cover: `d * (1 - sa)`.
+  DstOut,
+}
+
+/// One premultiplied channel of the result: `s` is the source channel, `sa` the source alpha and `d` the
+/// destination channel, all in 0..=255.
+pub fn blend_channel(mode: BlendMode, s: Int, sa: Int, d: Int) -> Int {
+  match mode {
+    SrcOver => {
+      let v = s + color.div255(d * (255 - sa))
+      if v > 255 { return 255 }
+      return v
+    }
+    Src => { return s }
+    Clear => { return 0 }
+    DstIn => { return color.div255(d * sa) }
+    DstOut => { return color.div255(d * (255 - sa)) }
+  }
+}

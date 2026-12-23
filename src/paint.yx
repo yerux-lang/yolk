@@ -1,0 +1,26 @@
+// paint: how a drawing call colors the pixels it touches.
+import blend
+import color
+import limits
+
+/// The color, blend mode and line thickness of a drawing call. `color` is straight alpha.
+pub struct Paint { color: color.Color, blend: blend.BlendMode, width: Int }
+
+/// A paint of `c` that blends source-over and strokes lines one pixel wide.
+pub fn paint(c: color.Color) -> Paint {
+  return Paint { color: c, blend: blend.BlendMode.SrcOver, width: 1 }
+}
+
+impl Paint {
+  /// The same paint with another blend mode.
+  fn with_blend(view self, mode: blend.BlendMode) -> Paint {
+    return Paint { color: self.color, blend: mode, width: self.width }
+  }
+  /// The same paint with another line width; the width is clamped to 1..=`limits.MAX_LINE_WIDTH`.
+  fn with_width(view self, width: Int) -> Paint {
+    var w = width
+    if w < 1 { w = 1 }
+    if w > limits.MAX_LINE_WIDTH { w = limits.MAX_LINE_WIDTH }
+    return Paint { color: self.color, blend: self.blend, width: w }
+  }
+}

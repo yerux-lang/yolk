@@ -1,0 +1,65 @@
+// color: 8-bit sRGB colors, premultiplication and the exact division by 255 every blend uses.
+
+/// An sRGB color with straight (not premultiplied) alpha; every channel is in 0..=255.
+pub struct Color { r: Int, g: Int, b: Int, a: Int }
+
+fn clamp_channel(v: Int) -> Int {
+  if v < 0 { return 0 }
+  if v > 255 { return 255 }
+  return v
+}
+
+/// A color from four channels; each channel is clamped to 0..=255.
+pub fn rgba(r: Int, g: Int, b: Int, a: Int) -> Color {
+  return Color { r: clamp_channel(r), g: clamp_channel(g), b: clamp_channel(b), a: clamp_channel(a) }
+}
+
+/// An opaque color from three channels (clamped to 0..=255).
+pub fn rgb(r: Int, g: Int, b: Int) -> Color { return rgba(r, g, b, 255) }
+
+/// A color from `0xRRGGBB` (opaque, when the value is at most 0xFFFFFF) or `0xAARRGGBB`. Values below 0 or above
+/// 0xFFFFFFFF are clamped to the nearest end of that range.
+pub fn hex(value: Int) -> Color {
+  var v = value
+  if v < 0 { v = 0 }
+  if v > 4294967295 { v = 4294967295 }
+  let a = if v > 16777215 { v / 16777216 } else { 255 }
+  return Color { r: v / 65536 % 256, g: v / 256 % 256, b: v % 256, a: a }
+}
+
+/// Fully transparent black.
+pub fn transparent() -> Color { return Color { r: 0, g: 0, b: 0, a: 0 } }
+
+/// Opaque black.
+pub fn black() -> Color { return Color { r: 0, g: 0, b: 0, a: 255 } }
+
+/// Opaque white.
+pub fn white() -> Color { return Color { r: 255, g: 255, b: 255, a: 255 } }
+
+/// `x / 255` rounded to nearest, exact for every `x` in 0..=65025 (the product of two 8-bit values). Computed as
+/// `(t + (t >> 8)) >> 8` with `t = x + 128`, written with `/` because Yerux has no shifts.
+pub fn div255(x: Int) -> Int {
+  let t = x + 128
+  return (t + t / 256) / 256
+}
+
+/// The premultiplied form of `c`: each color channel scaled by the alpha, rounded to nearest. The result is
+/// what a `Surface` stores.
+pub fn premultiply(c: view Color) -> Color {
+  if c.a == 255 { return Color { r: c.r, g: c.g, b: c.b, a: 255 } }
+  return Color { r: div255(c.r * c.a), g: div255(c.g * c.a), b: div255(c.b * c.a), a: c.a }
+}
+
+fn unpremul_channel(v: Int, a: Int) -> Int {
+  let u = (v * 255 + a / 2) / a
+  if u > 255 { return 255 }
+  return u
+}
+
+/// The straight-alpha form of a premultiplied color. A premultiplied channel larger than its alpha (which a
+/// `Surface` never holds) is clamped; a transparent pixel becomes transparent black.
+pub fn unpremultiply(c: view Color) -> Color {
+  if c.a == 255 { return Color { r: c.r, g: c.g, b: c.b, a: 255 } }
+  if c.a == 0 { return Color { r: 0, g: 0, b: 0, a: 0 } }
+  return Color { r: unpremul_channel(c.r, c.a), g: unpremul_channel(c.g, c.a), b: unpremul_channel(c.b, c.a), a: c.a }
+}

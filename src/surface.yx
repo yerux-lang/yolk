@@ -1,0 +1,146 @@
+// surface: the pixel buffer every Yolk call draws into. RGBA8, four bytes per pixel in the order R, G, B, A,
+// premultiplied by alpha, rows from the top. The invariant `pixels.len() == width * height * 4` holds for every
+// surface built by `surface`; code that edits the public fields must keep it.
+import blend
+import color
+import geom
+import limits
+
+/// A premultiplied RGBA8 image.
+pub struct Surface { width: Int, height: Int, pixels: List<UInt8> }
+derive Clone for Surface
+
+/// A transparent surface of `width` by `height` pixels. Fails when a side is below 1 or above
+/// `limits.MAX_SURFACE_SIDE`, or when the pixel count exceeds `limits.MAX_SURFACE_PIXELS`; nothing is reserved
+/// before those checks.
+pub fn surface(width: Int, height: Int) -> Result<Surface, String> {
+  if width < 1 || height < 1 { return Err("surface sides must be at least 1, got {width}x{height}") }
+  if width > limits.MAX_SURFACE_SIDE || height > limits.MAX_SURFACE_SIDE {
+    return Err("surface side above {limits.MAX_SURFACE_SIDE}, got {width}x{height}")
+  }
+  // both sides are at most 8192 here, so the product cannot overflow
+  if width * height > limits.MAX_SURFACE_PIXELS {
+    return Err("surface of {width}x{height} exceeds {limits.MAX_SURFACE_PIXELS} pixels")
+  }
+  var p = List<UInt8>.new()
+  for _ in 0..width * height * 4 { p.push(0u8) }
+  return Ok(Surface { width: width, height: height, pixels: move p })
+}
+
+impl Surface {
+  /// The whole surface as a rectangle at the origin.
+  fn bounds(view self) -> geom.Rect {
+    return geom.Rect { left: 0, top: 0, right: self.width, bottom: self.height }
+  }
+
+  /// Set every pixel to `c` (straight alpha; it is premultiplied here), ignoring what was there.
+  fn clear(mut self, c: view color.Color) {
+    let p = color.premultiply(c)
+    let r = p.r.to_uint8()
+    let g = p.g.to_uint8()
+    let b = p.b.to_uint8()
+    let a = p.a.to_uint8()
+    let n = self.width * self.height
+    var i = 0
+    while i < n {
+      let o = i * 4
+      self.pixels.set(o, r)
+      self.pixels.set(o + 1, g)
+      self.pixels.set(o + 2, b)
+      self.pixels.set(o + 3, a)
+      i = i + 1
+    }
+  }
+
+  /// The pixel at (`x`, `y`) with straight alpha, or None outside the surface. Pixels with low alpha lose
+  /// precision when un-premultiplied; use `stored` to read exactly what is held.
+  fn pixel(view self, x: Int, y: Int) -> Option<color.Color> {
+    match self.stored(x, y) {
+      Some(c) => { return Some(color.unpremultiply(c)) }
+      None => { return None }
+    }
+  }
+
+  /// The pixel at (`x`, `y`) exactly as stored (premultiplied), or None outside the surface.
+  fn stored(view self, x: Int, y: Int) -> Option<color.Color> {
+    if x < 0 || y < 0 || x >= self.width || y >= self.height { return None }
+    let o = (y * self.width + x) * 4
+    return Some(color.Color {
+      r: self.pixels.at(o).to_int(),
+      g: self.pixels.at(o + 1).to_int(),
+      b: self.pixels.at(o + 2).to_int(),
+      a: self.pixels.at(o + 3).to_int(),
+    })
+  }
+
+  /// Store the premultiplied color `c` at (`x`, `y`) with no blending. Returns false (and writes nothing) when the
+  /// position is outside the surface or a channel is above the alpha, which no premultiplied color has.
+  fn set_stored(mut self, x: Int, y: Int, c: view color.Color) -> Bool {
+    if x < 0 || y < 0 || x >= self.width || y >= self.height { return false }
+    if c.r < 0 || c.g < 0 || c.b < 0 || c.a < 0 || c.a > 255 { return false }
+    if c.r > c.a || c.g > c.a || c.b > c.a { return false }
+    let o = (y * self.width + x) * 4
+    self.pixels.set(o, c.r.to_uint8())
+    self.pixels.set(o + 1, c.g.to_uint8())
+    self.pixels.set(o + 2, c.b.to_uint8())
+    self.pixels.set(o + 3, c.a.to_uint8())
+    return true
+  }
+
+  /// Blend the premultiplied color `src` over the rectangle `area` (clipped to the surface) with `mode`.
+  /// The color is clamped to a valid premultiplied color first. This is the single path every fill takes.
+  fn blend_rect(mut self, area: view geom.Rect, src: view color.Color, mode: blend.BlendMode) {
+    let r = area.intersect(self.bounds())
+    if r.is_empty() { return }
+    let sa = if src.a < 0 { 0 } else if src.a > 255 { 255 } else { src.a }
+    let sr = if src.r < 0 { 0 } else if src.r > sa { sa } else { src.r }
+    let sg = if src.g < 0 { 0 } else if src.g > sa { sa } else { src.g }
+    let sb = if src.b < 0 { 0 } else if src.b > sa { sa } else { src.b }
+    var replace = false
+    match mode {
+      Src => { replace = true }
+      SrcOver => { replace = sa == 255 }
+      Clear => { replace = true }
+      DstIn => { replace = false }
+      DstOut => { replace = false }
+    }
+    var cr = sr
+    var cg = sg
+    var cb = sb
+    var ca = sa
+    match mode {
+      Clear => {
+        cr = 0
+        cg = 0
+        cb = 0
+        ca = 0
+      }
+      _ => { }
+    }
+    let r8 = cr.to_uint8()
+    let g8 = cg.to_uint8()
+    let b8 = cb.to_uint8()
+    let a8 = ca.to_uint8()
+    for y in r.top..r.bottom {
+      var o = (y * self.width + r.left) * 4
+      for _ in r.left..r.right {
+        if replace {
+          self.pixels.set(o, r8)
+          self.pixels.set(o + 1, g8)
+          self.pixels.set(o + 2, b8)
+          self.pixels.set(o + 3, a8)
+        } else {
+          let dr = self.pixels.at(o).to_int()
+          let dg = self.pixels.at(o + 1).to_int()
+          let db = self.pixels.at(o + 2).to_int()
+          let da = self.pixels.at(o + 3).to_int()
+          self.pixels.set(o, blend.blend_channel(mode, sr, sa, dr).to_uint8())
+          self.pixels.set(o + 1, blend.blend_channel(mode, sg, sa, dg).to_uint8())
+          self.pixels.set(o + 2, blend.blend_channel(mode, sb, sa, db).to_uint8())
+          self.pixels.set(o + 3, blend.blend_channel(mode, sa, sa, da).to_uint8())
+        }
+        o = o + 4
+      }
+    }
+  }
+}

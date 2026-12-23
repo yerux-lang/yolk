@@ -1,0 +1,33 @@
+// limits: every cap Yolk applies to input it does not control. The caps are public constants so that callers and
+// tests can read them; every check against one of them happens before memory is reserved for the thing it bounds.
+
+/// Largest width or height of a surface, in pixels.
+pub const MAX_SURFACE_SIDE: Int = 8192
+/// Largest number of pixels of a surface (32 Mpx, 128 MiB of RGBA8).
+pub const MAX_SURFACE_PIXELS: Int = 33554432
+/// Largest number of path verbs (reserved for the path module of phase 2).
+pub const MAX_PATH_VERBS: Int = 100000
+/// Largest number of path points (reserved for phase 2).
+pub const MAX_PATH_POINTS: Int = 400000
+/// Largest number of flattened edges of one fill (reserved for phase 2).
+pub const MAX_FLATTENED_EDGES: Int = 1000000
+/// Deepest nesting of `Canvas.save`.
+pub const MAX_SAVE_DEPTH: Int = 64
+/// Largest number of gradient stops (reserved for phase 3).
+pub const MAX_GRADIENT_STOPS: Int = 64
+/// Largest mask of one glyph, in pixels (reserved for phase 4).
+pub const MAX_GLYPH_PIXELS: Int = 1048576
+/// Largest font file, in bytes (reserved for phase 4).
+pub const MAX_FONT_BYTES: Int = 33554432
+/// Largest glyph cache, in bytes (reserved for phase 4).
+pub const MAX_GLYPH_CACHE_BYTES: Int = 16777216
+/// Largest number of pixels a decoder accepts, checked against the header before any buffer is reserved.
+pub const MAX_DECODED_PIXELS: Int = 33554432
+/// Largest number of bytes a PNG may inflate to: 8 bytes per pixel of the largest image plus one filter byte per row.
+pub const MAX_INFLATED_BYTES: Int = 268443648
+/// Largest PNG file the decoder reads, in bytes.
+pub const MAX_PNG_BYTES: Int = 134217728
+/// Largest thickness of a stroked line, in pixels.
+pub const MAX_LINE_WIDTH: Int = 1024
+/// Coordinates handed to the canvas are clamped to plus or minus this many pixels before any arithmetic.
+pub const MAX_COORD: Int = 4194304

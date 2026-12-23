@@ -1,0 +1,87 @@
+// yolk: a 2D rasterizer for the CPU, written in Yerux. It draws into a premultiplied RGBA8 surface with integer
+// arithmetic only (so the same calls always give the same bytes) and reads and writes PNG.
+//
+//   import yolk
+//
+//   fn main() {
+//     let s = yolk.new_surface(64, 48).unwrap()
+//     var c = yolk.canvas(move s)
+//     c.clear(yolk.white())
+//     c.draw_rect(yolk.rect(8, 8, 56, 40), yolk.paint(yolk.rgb(200, 40, 40)))
+//     let out = c.into_surface()
+//     let _ = yolk.save_png("out.png", out)
+//   }
+//
+// The modules (`import yolk.surface`, `yolk.canvas`, ...) hold the full API; this file re-exports the common names.
+import blend
+import canvas
+import codec_png
+import color
+import diff
+import geom
+import limits
+import paint
+import surface
+
+/// The version of the library.
+pub fn version() -> String { return String.from("0.1.0") }
+
+/// A premultiplied RGBA8 pixel buffer.
+pub type Surface = surface.Surface
+/// A drawing context over one surface.
+pub type Canvas = canvas.Canvas
+/// An sRGB color with straight alpha.
+pub type Color = color.Color
+/// A pixel rectangle (right and bottom exclusive).
+pub type Rect = geom.Rect
+/// Color, blend mode and line width of a drawing call.
+pub type Paint = paint.Paint
+/// How a source pixel combines with the destination.
+pub type BlendMode = blend.BlendMode
+/// The result of comparing two surfaces.
+pub type DiffReport = diff.DiffReport
+
+/// A transparent surface; see `surface.surface` for the limits that make it fail.
+pub fn new_surface(width: Int, height: Int) -> Result<Surface, String> { return surface.surface(width, height) }
+
+/// A canvas that owns `target`; see `canvas.canvas`.
+pub fn canvas(target: Surface) -> Canvas { return canvas.canvas(move target) }
+
+/// A color from four channels (clamped); see `color.rgba`.
+pub fn rgba(r: Int, g: Int, b: Int, a: Int) -> Color { return color.rgba(r, g, b, a) }
+
+/// An opaque color from three channels (clamped); see `color.rgb`.
+pub fn rgb(r: Int, g: Int, b: Int) -> Color { return color.rgb(r, g, b) }
+
+/// A color from `0xRRGGBB` or `0xAARRGGBB`; see `color.hex`.
+pub fn hex(value: Int) -> Color { return color.hex(value) }
+
+/// Opaque white.
+pub fn white() -> Color { return color.white() }
+
+/// Opaque black.
+pub fn black() -> Color { return color.black() }
+
+/// Fully transparent black.
+pub fn transparent() -> Color { return color.transparent() }
+
+/// A rectangle from its four edges; see `geom.rect`.
+pub fn rect(left: Int, top: Int, right: Int, bottom: Int) -> Rect { return geom.rect(left, top, right, bottom) }
+
+/// A source-over paint of one pixel width; see `paint.paint`.
+pub fn paint(c: Color) -> Paint { return paint.paint(c) }
+
+/// Encode a surface as a PNG file; see `codec_png.encode`.
+pub fn to_png(s: view Surface) -> Result<List<UInt8>, String> { return codec_png.encode(s) }
+
+/// Decode a PNG file; see `codec_png.decode`.
+pub fn from_png(bytes: view [UInt8]) -> Result<Surface, String> { return codec_png.decode(bytes) }
+
+/// Encode a surface and write it to `path`; returns the bytes written.
+pub fn save_png(path: view String, s: view Surface) -> Result<Int, String> { return codec_png.save(path, s) }
+
+/// Read and decode the PNG at `path`.
+pub fn load_png(path: view String) -> Result<Surface, String> { return codec_png.load(path) }
+
+/// Compare two surfaces channel by channel; see `diff.diff`.
+pub fn diff(a: view Surface, b: view Surface, tolerance: Int) -> DiffReport { return diff.diff(a, b, tolerance) }

@@ -1,0 +1,423 @@
+// codec_png: PNG reading and writing. The encoder writes 8-bit RGBA with adaptive row filters; the decoder reads
+// every color type and bit depth of the standard except interlaced images, and refuses anything malformed:
+// every chunk is length checked and CRC checked, the header limits are enforced before a buffer is reserved,
+// the inflated size must equal the size the header promises, and no byte may follow the end chunk.
+import color
+import limits
+import surface
+import zlib
+import std.fs
+import std.hash
+
+const SIGNATURE_LEN: Int = 8
+
+fn signature() -> [Int; 8] { return [137, 80, 78, 71, 13, 10, 26, 10] }
+
+/// The header of a PNG file, as `info` reads it.
+pub struct PngInfo { width: Int, height: Int, bit_depth: Int, color_type: Int }
+
+fn be32(b: view [UInt8], at: Int) -> Int {
+  return ((b[at].to_int() * 256 + b[at + 1].to_int()) * 256 + b[at + 2].to_int()) * 256 + b[at + 3].to_int()
+}
+
+fn push_be32(out: mut List<UInt8>, v: Int) {
+  out.push((v / 16777216 % 256).to_uint8())
+  out.push((v / 65536 % 256).to_uint8())
+  out.push((v / 256 % 256).to_uint8())
+  out.push((v % 256).to_uint8())
+}
+
+fn push_chunk(out: mut List<UInt8>, kind: view [Int], data: view [UInt8]) {
+  push_be32(out, data.len())
+  var body = List<UInt8>.new()
+  for i in 0..4 { body.push(kind[i].to_uint8()) }
+  for i in 0..data.len() { body.push(data[i]) }
+  for i in 0..body.len() { out.push(body.at(i)) }
+  push_be32(out, hash.crc32_bytes(body))
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// encoder
+
+fn paeth(a: Int, b: Int, c: Int) -> Int {
+  let p = a + b - c
+  let pa = if p > a { p - a } else { a - p }
+  let pb = if p > b { p - b } else { b - p }
+  let pc = if p > c { p - c } else { c - p }
+  if pa <= pb && pa <= pc { return a }
+  if pb <= pc { return b }
+  return c
+}
+
+// filter one row with filter `kind` into `out` (starting at the end of `out`); returns the heuristic cost
+fn filter_row(kind: Int, cur: view List<UInt8>, prev: view List<UInt8>, stride: Int, out: mut List<UInt8>) -> Int {
+  var cost = 0
+  for i in 0..stride {
+    let x = cur.at(i).to_int()
+    let a = if i >= 4 { cur.at(i - 4).to_int() } else { 0 }
+    let b = prev.at(i).to_int()
+    var pred = 0
+    if kind == 1 {
+      pred = a
+    } else if kind == 2 {
+      pred = b
+    } else if kind == 3 {
+      pred = (a + b) / 2
+    } else if kind == 4 {
+      let c = if i >= 4 { prev.at(i - 4).to_int() } else { 0 }
+      pred = paeth(a, b, c)
+    }
+    let f = (x - pred + 256) % 256
+    out.push(f.to_uint8())
+    cost = cost + (if f < 128 { f } else { 256 - f })
+  }
+  return cost
+}
+
+/// Encode `s` as a PNG file (8-bit RGBA, straight alpha). The output is deterministic. Fails only when the
+/// surface is not a valid one (its pixel buffer has the wrong size).
+pub fn encode(s: view surface.Surface) -> Result<List<UInt8>, String> {
+  if s.width < 1 || s.height < 1 || s.width > limits.MAX_SURFACE_SIDE || s.height > limits.MAX_SURFACE_SIDE {
+    return Err(String.from("surface size outside the limits"))
+  }
+  let stride = s.width * 4
+  if s.pixels.len() != stride * s.height { return Err(String.from("surface pixel buffer has the wrong size")) }
+  var raw = List<UInt8>.new()
+  var prev = List<UInt8>.new()
+  for _ in 0..stride { prev.push(0u8) }
+  var cur = List<UInt8>.new()
+  for _ in 0..stride { cur.push(0u8) }
+  var best = List<UInt8>.new()
+  var trial = List<UInt8>.new()
+  for y in 0..s.height {
+    for x in 0..s.width {
+      let o = (y * s.width + x) * 4
+      let a = s.pixels.at(o + 3).to_int()
+      if a == 255 || a == 0 {
+        // opaque pixels are stored as they are; transparent ones are all zero in a valid surface
+        cur.set(x * 4, s.pixels.at(o))
+        cur.set(x * 4 + 1, s.pixels.at(o + 1))
+        cur.set(x * 4 + 2, s.pixels.at(o + 2))
+        cur.set(x * 4 + 3, s.pixels.at(o + 3))
+      } else {
+        for k in 0..3 {
+          let u = (s.pixels.at(o + k).to_int() * 255 + a / 2) / a
+          cur.set(x * 4 + k, (if u > 255 { 255 } else { u }).to_uint8())
+        }
+        cur.set(x * 4 + 3, a.to_uint8())
+      }
+    }
+    var best_kind = 0
+    var best_cost = 0
+    for kind in 0..5 {
+      trial.clear()
+      let cost = filter_row(kind, cur, prev, stride, trial)
+      if kind == 0 || cost < best_cost {
+        best_cost = cost
+        best_kind = kind
+        best.clear()
+        for i in 0..stride { best.push(trial.at(i)) }
+      }
+    }
+    raw.push(best_kind.to_uint8())
+    for i in 0..stride { raw.push(best.at(i)) }
+    for i in 0..stride { prev.set(i, cur.at(i)) }
+  }
+  var out = List<UInt8>.new()
+  for v in signature() { out.push(v.to_uint8()) }
+  var header = List<UInt8>.new()
+  push_be32(header, s.width)
+  push_be32(header, s.height)
+  for v in [8, 6, 0, 0, 0] { header.push(v.to_uint8()) }
+  push_chunk(out, [73, 72, 68, 82], header)
+  push_chunk(out, [73, 68, 65, 84], zlib.deflate_zlib(raw))
+  let none = List<UInt8>.new()
+  push_chunk(out, [73, 69, 78, 68], none)
+  return Ok(move out)
+}
+
+/// Encode `s` and write the file at `path`; returns the number of bytes written.
+pub fn save(path: view String, s: view surface.Surface) -> Result<Int, String> {
+  let bytes = encode(s)?
+  let n = fs.write_bytes(path, bytes).map_err(|e| e.show())?
+  return Ok(n)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// decoder
+
+fn channels(color_type: Int) -> Int {
+  if color_type == 0 { return 1 }
+  if color_type == 2 { return 3 }
+  if color_type == 3 { return 1 }
+  if color_type == 4 { return 2 }
+  return 4
+}
+
+fn depth_ok(color_type: Int, depth: Int) -> Bool {
+  if color_type == 0 { return depth == 1 || depth == 2 || depth == 4 || depth == 8 || depth == 16 }
+  if color_type == 3 { return depth == 1 || depth == 2 || depth == 4 || depth == 8 }
+  if color_type == 2 || color_type == 4 || color_type == 6 { return depth == 8 || depth == 16 }
+  return false
+}
+
+fn kind_is(b: view [UInt8], at: Int, name: view [Int]) -> Bool {
+  for i in 0..4 {
+    if b[at + i].to_int() != name[i] { return false }
+  }
+  return true
+}
+
+fn header_of(bytes: view [UInt8]) -> Result<PngInfo, String> {
+  if bytes.len() > limits.MAX_PNG_BYTES { return Err("PNG file above {limits.MAX_PNG_BYTES} bytes") }
+  if bytes.len() < SIGNATURE_LEN { return Err(String.from("PNG shorter than its signature")) }
+  let sig = signature()
+  for i in 0..SIGNATURE_LEN {
+    if bytes[i].to_int() != sig.at(i) { return Err(String.from("not a PNG: bad signature")) }
+  }
+  if bytes.len() < 33 { return Err(String.from("truncated PNG: no complete header chunk")) }
+  if be32(bytes, 8) != 13 || !kind_is(bytes, 12, [73, 72, 68, 82]) { return Err(String.from("PNG does not start with a 13-byte IHDR")) }
+  if be32(bytes, 29) != hash.crc32_bytes(bytes[12..29]) { return Err(String.from("IHDR checksum mismatch")) }
+  let w = be32(bytes, 16)
+  let h = be32(bytes, 20)
+  let depth = bytes[24].to_int()
+  let ct = bytes[25].to_int()
+  if w < 1 || h < 1 { return Err(String.from("PNG with a zero side")) }
+  if w > limits.MAX_SURFACE_SIDE || h > limits.MAX_SURFACE_SIDE {
+    return Err("PNG side above {limits.MAX_SURFACE_SIDE}, got {w}x{h}")
+  }
+  // both sides are at most 8192, so the product cannot overflow
+  if w * h > limits.MAX_DECODED_PIXELS { return Err("PNG of {w}x{h} exceeds {limits.MAX_DECODED_PIXELS} pixels") }
+  if !depth_ok(ct, depth) { return Err("invalid bit depth {depth} for color type {ct}") }
+  if bytes[26].to_int() != 0 { return Err(String.from("unknown PNG compression method")) }
+  if bytes[27].to_int() != 0 { return Err(String.from("unknown PNG filter method")) }
+  if bytes[28].to_int() == 1 { return Err(String.from("interlaced PNG is not supported")) }
+  if bytes[28].to_int() != 0 { return Err(String.from("unknown PNG interlace method")) }
+  return Ok(PngInfo { width: w, height: h, bit_depth: depth, color_type: ct })
+}
+
+/// Read and validate only the header of a PNG (signature, IHDR, its checksum and every limit that bounds the
+/// decoded size). Cheap enough to call before `decode`.
+pub fn info(bytes: view [UInt8]) -> Result<PngInfo, String> { return header_of(bytes) }
+
+fn unfilter(raw: mut List<UInt8>, stride: Int, height: Int, bpp: Int) -> Result<Int, String> {
+  for y in 0..height {
+    let row = y * (stride + 1)
+    let kind = raw.at(row).to_int()
+    if kind > 4 { return Err("invalid row filter {kind} at row {y}") }
+    let start = row + 1
+    let above = start - (stride + 1)
+    for i in 0..stride {
+      let a = if i >= bpp { raw.at(start + i - bpp).to_int() } else { 0 }
+      let b = if y > 0 { raw.at(above + i).to_int() } else { 0 }
+      var pred = 0
+      if kind == 1 {
+        pred = a
+      } else if kind == 2 {
+        pred = b
+      } else if kind == 3 {
+        pred = (a + b) / 2
+      } else if kind == 4 {
+        let c = if y > 0 && i >= bpp { raw.at(above + i - bpp).to_int() } else { 0 }
+        pred = paeth(a, b, c)
+      }
+      if kind != 0 { raw.set(start + i, ((raw.at(start + i).to_int() + pred) % 256).to_uint8()) }
+    }
+  }
+  return Ok(0)
+}
+
+// the 16-bit sample `hi * 256 + lo` as 8 bits, rounded
+fn sample16(hi: Int, lo: Int) -> Int { return ((hi * 256 + lo) * 255 + 32767) / 65535 }
+
+/// Decode a PNG file into a surface. Fails, without panicking, on any malformed, truncated or oversized input;
+/// the error names the first problem found. Images with straight alpha are premultiplied; 16-bit samples are
+/// rounded to 8 bits; ancillary chunks (gamma, text, ...) are checked and ignored, so the pixels are taken as sRGB.
+pub fn decode(bytes: view [UInt8]) -> Result<surface.Surface, String> {
+  let head = header_of(bytes)?
+  let w = head.width
+  let h = head.height
+  let depth = head.bit_depth
+  let ct = head.color_type
+  let bits_per_pixel = channels(ct) * depth
+  let stride = (w * bits_per_pixel + 7) / 8
+  let bpp = if bits_per_pixel < 8 { 1 } else { bits_per_pixel / 8 }
+  let expected = h * (stride + 1)
+  if expected > limits.MAX_INFLATED_BYTES { return Err(String.from("decoded image would exceed the inflated-size cap")) }
+  var idat = List<UInt8>.new()
+  var palette = List<Int>.new()
+  var palette_alpha = List<Int>.new()
+  var key = List<Int>.new()
+  var seen_idat = false
+  var idat_open = false
+  var seen_end = false
+  var seen_plte = false
+  var seen_trns = false
+  var at = 33
+  while !seen_end {
+    if at + 12 > bytes.len() { return Err(String.from("truncated PNG: chunk header or end chunk missing")) }
+    let len = be32(bytes, at)
+    if len > 2147483647 { return Err(String.from("chunk length above 2^31 - 1")) }
+    if len > bytes.len() - at - 12 { return Err(String.from("truncated PNG: chunk runs past the end of the file")) }
+    for k in 0..4 {
+      let c = bytes[at + 4 + k].to_int()
+      let letter = (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+      if !letter { return Err(String.from("chunk type with a non-letter byte")) }
+    }
+    if bytes[at + 6].to_int() >= 97 { return Err(String.from("chunk type with the reserved bit set")) }
+    let data = at + 8
+    if be32(bytes, data + len) != hash.crc32_bytes(bytes[at + 4..data + len]) {
+      return Err(String.from("chunk checksum mismatch"))
+    }
+    let critical = bytes[at + 4].to_int() < 97
+    if kind_is(bytes, at + 4, [73, 72, 68, 82]) {
+      return Err(String.from("second IHDR chunk"))
+    } else if kind_is(bytes, at + 4, [73, 68, 65, 84]) {
+      if seen_idat && !idat_open { return Err(String.from("IDAT chunks are not consecutive")) }
+      if ct == 3 && !seen_plte { return Err(String.from("palette image without a PLTE chunk")) }
+      seen_idat = true
+      idat_open = true
+      for i in 0..len { idat.push(bytes[data + i]) }
+    } else {
+      idat_open = false
+      if kind_is(bytes, at + 4, [73, 69, 78, 68]) {
+        if len != 0 { return Err(String.from("IEND chunk with data")) }
+        seen_end = true
+      } else if kind_is(bytes, at + 4, [80, 76, 84, 69]) {
+        if seen_plte { return Err(String.from("second PLTE chunk")) }
+        if seen_idat { return Err(String.from("PLTE after IDAT")) }
+        if ct == 0 || ct == 4 { return Err(String.from("PLTE chunk in a grayscale image")) }
+        if len % 3 != 0 || len == 0 { return Err(String.from("PLTE length is not a positive multiple of 3")) }
+        let count = len / 3
+        var cap = 256
+        if depth < 8 {
+          cap = 1
+          for _ in 0..depth { cap = cap * 2 }
+        }
+        if count > cap { return Err(String.from("more palette entries than the bit depth allows")) }
+        for i in 0..len { palette.push(bytes[data + i].to_int()) }
+        seen_plte = true
+      } else if kind_is(bytes, at + 4, [116, 82, 78, 83]) {
+        if seen_trns { return Err(String.from("second tRNS chunk")) }
+        if seen_idat { return Err(String.from("tRNS after IDAT")) }
+        if ct == 4 || ct == 6 { return Err(String.from("tRNS chunk in an image with an alpha channel")) }
+        if ct == 3 {
+          if !seen_plte { return Err(String.from("tRNS before PLTE")) }
+          if len > palette.len() / 3 { return Err(String.from("more tRNS entries than palette entries")) }
+          for i in 0..len { palette_alpha.push(bytes[data + i].to_int()) }
+        } else if ct == 0 {
+          if len != 2 { return Err(String.from("tRNS of a grayscale image must hold 2 bytes")) }
+          key.push(be16_of(bytes, data))
+        } else {
+          if len != 6 { return Err(String.from("tRNS of a color image must hold 6 bytes")) }
+          key.push(be16_of(bytes, data))
+          key.push(be16_of(bytes, data + 2))
+          key.push(be16_of(bytes, data + 4))
+        }
+        seen_trns = true
+      } else if critical {
+        return Err(String.from("unknown critical chunk"))
+      }
+    }
+    at = data + len + 4
+  }
+  if at != bytes.len() { return Err(String.from("data after the IEND chunk")) }
+  if !seen_idat { return Err(String.from("PNG without image data")) }
+  var raw = zlib.inflate_zlib(idat, expected)?
+  if raw.len() != expected { return Err(String.from("image data is shorter than the header promises")) }
+  let _ = unfilter(raw, stride, h, bpp)?
+  var out = surface.surface(w, h)?
+  let maxv = if depth == 16 { 65535 } else { (pow2(depth)) - 1 }
+  for y in 0..h {
+    let row = y * (stride + 1) + 1
+    for x in 0..w {
+      var r = 0
+      var g = 0
+      var b = 0
+      var a = 255
+      if ct == 3 {
+        let idx = sample_at(raw, row, x, depth)
+        if idx * 3 + 2 >= palette.len() { return Err(String.from("palette index out of range")) }
+        r = palette.at(idx * 3)
+        g = palette.at(idx * 3 + 1)
+        b = palette.at(idx * 3 + 2)
+        if idx < palette_alpha.len() { a = palette_alpha.at(idx) }
+      } else if ct == 0 || ct == 4 {
+        if depth == 16 {
+          let v = raw.at(row + x * (bpp)).to_int() * 256 + raw.at(row + x * bpp + 1).to_int()
+          let g8 = sample16(raw.at(row + x * bpp).to_int(), raw.at(row + x * bpp + 1).to_int())
+          r = g8
+          g = g8
+          b = g8
+          if ct == 4 { a = sample16(raw.at(row + x * bpp + 2).to_int(), raw.at(row + x * bpp + 3).to_int()) }
+          if ct == 0 && !key.is_empty() && key.at(0) == v { a = 0 }
+        } else if ct == 4 {
+          let g8 = raw.at(row + x * 2).to_int()
+          r = g8
+          g = g8
+          b = g8
+          a = raw.at(row + x * 2 + 1).to_int()
+        } else {
+          let v = sample_at(raw, row, x, depth)
+          let g8 = if depth == 8 { v } else { (v * 255 + maxv / 2) / maxv }
+          r = g8
+          g = g8
+          b = g8
+          if !key.is_empty() && key.at(0) == v { a = 0 }
+        }
+      } else {
+        let o = row + x * bpp
+        if depth == 16 {
+          r = sample16(raw.at(o).to_int(), raw.at(o + 1).to_int())
+          g = sample16(raw.at(o + 2).to_int(), raw.at(o + 3).to_int())
+          b = sample16(raw.at(o + 4).to_int(), raw.at(o + 5).to_int())
+          if ct == 6 { a = sample16(raw.at(o + 6).to_int(), raw.at(o + 7).to_int()) }
+          if ct == 2 && !key.is_empty() {
+            let kr = raw.at(o).to_int() * 256 + raw.at(o + 1).to_int()
+            let kg = raw.at(o + 2).to_int() * 256 + raw.at(o + 3).to_int()
+            let kb = raw.at(o + 4).to_int() * 256 + raw.at(o + 5).to_int()
+            if key.at(0) == kr && key.at(1) == kg && key.at(2) == kb { a = 0 }
+          }
+        } else {
+          r = raw.at(o).to_int()
+          g = raw.at(o + 1).to_int()
+          b = raw.at(o + 2).to_int()
+          if ct == 6 { a = raw.at(o + 3).to_int() }
+          if ct == 2 && !key.is_empty() && key.at(0) == r && key.at(1) == g && key.at(2) == b { a = 0 }
+        }
+      }
+      let px = color.premultiply(color.rgba(r, g, b, a))
+      let d = (y * w + x) * 4
+      out.pixels.set(d, px.r.to_uint8())
+      out.pixels.set(d + 1, px.g.to_uint8())
+      out.pixels.set(d + 2, px.b.to_uint8())
+      out.pixels.set(d + 3, px.a.to_uint8())
+    }
+  }
+  return Ok(move out)
+}
+
+fn be16_of(b: view [UInt8], at: Int) -> Int { return b[at].to_int() * 256 + b[at + 1].to_int() }
+
+fn pow2(n: Int) -> Int {
+  var v = 1
+  for _ in 0..n { v = v * 2 }
+  return v
+}
+
+// the sample `x` of a row of 1, 2, 4 or 8 bit samples (bit depth below 8 packs the high bits first)
+fn sample_at(raw: view List<UInt8>, row: Int, x: Int, depth: Int) -> Int {
+  if depth == 8 { return raw.at(row + x).to_int() }
+  let per = 8 / depth
+  let byte = raw.at(row + x / per).to_int()
+  let shift = (per - 1 - x % per) * depth
+  return byte / pow2(shift) % pow2(depth)
+}
+
+/// Read the file at `path` and decode it. Files above `limits.MAX_PNG_BYTES` are refused before they are read.
+pub fn load(path: view String) -> Result<surface.Surface, String> {
+  let size = fs.file_size(path).map_err(|e| e.show())?
+  if size > limits.MAX_PNG_BYTES { return Err("PNG file above {limits.MAX_PNG_BYTES} bytes") }
+  let bytes = fs.read_bytes(path).map_err(|e| e.show())?
+  return decode(bytes)
+}

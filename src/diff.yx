@@ -1,0 +1,54 @@
+// diff: pixel comparison for tests. Compares the stored (premultiplied) bytes channel by channel.
+import surface
+
+/// The outcome of `diff`. `first_x` and `first_y` locate the first pixel (row-major) that differs by more than
+/// the tolerance, or are -1 when none does.
+pub struct DiffReport {
+  same_size: Bool,
+  differing: Int,
+  max_channel_delta: Int,
+  first_x: Int,
+  first_y: Int,
+}
+
+impl DiffReport {
+  /// True when the surfaces have the same size and no pixel differs by more than the tolerance.
+  fn is_match(view self) -> Bool { return self.same_size && self.differing == 0 }
+
+  /// One line for a failed assertion.
+  fn describe(view self) -> String {
+    if !self.same_size { return String.from("surfaces differ in size") }
+    if self.differing == 0 { return "match (largest channel delta {self.max_channel_delta})" }
+    return "{self.differing} pixels differ, largest channel delta {self.max_channel_delta}, first at ({self.first_x}, {self.first_y})"
+  }
+}
+
+/// Compare `a` and `b`. A pixel counts as different when any of its four stored channels differs by more than
+/// `tolerance` (0 means exact). `max_channel_delta` is the largest difference of any channel anywhere.
+pub fn diff(a: view surface.Surface, b: view surface.Surface, tolerance: Int) -> DiffReport {
+  if a.width != b.width || a.height != b.height {
+    return DiffReport { same_size: false, differing: 0, max_channel_delta: 0, first_x: 0 - 1, first_y: 0 - 1 }
+  }
+  var differing = 0
+  var largest = 0
+  var fx = 0 - 1
+  var fy = 0 - 1
+  let n = a.width * a.height
+  for i in 0..n {
+    var worst = 0
+    for k in 0..4 {
+      let d = a.pixels.at(i * 4 + k).to_int() - b.pixels.at(i * 4 + k).to_int()
+      let m = if d < 0 { 0 - d } else { d }
+      if m > worst { worst = m }
+    }
+    if worst > largest { largest = worst }
+    if worst > tolerance {
+      if differing == 0 {
+        fx = i % a.width
+        fy = i / a.width
+      }
+      differing = differing + 1
+    }
+  }
+  return DiffReport { same_size: true, differing: differing, max_channel_delta: largest, first_x: fx, first_y: fy }
+}

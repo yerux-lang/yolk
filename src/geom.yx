@@ -1,0 +1,178 @@
+// geom: integer geometry. Pixel rectangles use whole pixels; points and matrices use fixed point (24.8 for
+// coordinates, 16.16 for matrix scale terms). Every input is clamped to a range in which the products below
+// cannot overflow, so no function here can panic on any argument.
+import limits
+import std.math as math
+
+/// One pixel in 24.8 fixed point.
+pub const FIXED_ONE: Int = 256
+/// The largest 24.8 coordinate magnitude: `limits.MAX_COORD` pixels.
+pub const FIXED_LIMIT: Int = 1073741824
+/// One in 16.16 fixed point, the unit of a matrix scale term.
+pub const UNIT16: Int = 65536
+const MATRIX_LIMIT: Int = 1073741824
+
+/// A point in 24.8 fixed point (256 units per pixel).
+pub struct Point { x: Int, y: Int }
+
+/// A pixel rectangle: `left` and `top` inclusive, `right` and `bottom` exclusive. It is empty when
+/// `right <= left` or `bottom <= top`.
+pub struct Rect { left: Int, top: Int, right: Int, bottom: Int }
+
+/// An affine transform. `a b c d` are 16.16 fixed point; `e f` are the translation in 24.8 fixed point.
+/// A point maps to `(a*x + c*y) / 65536 + e` and `(b*x + d*y) / 65536 + f`.
+pub struct Matrix { a: Int, b: Int, c: Int, d: Int, e: Int, f: Int }
+
+/// `v` limited to plus or minus `limits.MAX_COORD`.
+pub fn clamp_coord(v: Int) -> Int {
+  if v < 0 - limits.MAX_COORD { return 0 - limits.MAX_COORD }
+  if v > limits.MAX_COORD { return limits.MAX_COORD }
+  return v
+}
+
+fn clamp_fixed(v: Int) -> Int {
+  if v < 0 - FIXED_LIMIT { return 0 - FIXED_LIMIT }
+  if v > FIXED_LIMIT { return FIXED_LIMIT }
+  return v
+}
+
+/// The 24.8 value of a whole number of pixels (clamped first).
+pub fn to_fixed(px: Int) -> Int { return clamp_coord(px) * FIXED_ONE }
+
+/// The whole pixel at or below a 24.8 value.
+pub fn fixed_floor(v: Int) -> Int { return math.div_floor(clamp_fixed(v), FIXED_ONE) }
+
+/// The whole pixel at or above a 24.8 value.
+pub fn fixed_ceil(v: Int) -> Int { return 0 - math.div_floor(0 - clamp_fixed(v), FIXED_ONE) }
+
+/// The nearest whole pixel of a 24.8 value (halves round up).
+pub fn fixed_round(v: Int) -> Int { return math.div_floor(clamp_fixed(v) + 128, FIXED_ONE) }
+
+/// The product of two 24.8 values, as a 24.8 value rounded down. Inputs are clamped to the coordinate range.
+pub fn fixed_mul(a: Int, b: Int) -> Int {
+  return math.div_floor(clamp_fixed(a) * clamp_fixed(b), FIXED_ONE)
+}
+
+/// The quotient of two 24.8 values, as a 24.8 value rounded down; an error when `b` is zero.
+pub fn fixed_div(a: Int, b: Int) -> Result<Int, String> {
+  if b == 0 { return Err(String.from("division by zero")) }
+  let n = clamp_fixed(a) * FIXED_ONE
+  return Ok(clamp_fixed(math.div_floor(n, clamp_fixed(b))))
+}
+
+/// A rectangle from its four edges; each edge is clamped to the coordinate range.
+pub fn rect(left: Int, top: Int, right: Int, bottom: Int) -> Rect {
+  return Rect { left: clamp_coord(left), top: clamp_coord(top), right: clamp_coord(right), bottom: clamp_coord(bottom) }
+}
+
+/// A rectangle from its corner and size; the corner and the size are clamped to the coordinate range.
+pub fn rect_xywh(x: Int, y: Int, width: Int, height: Int) -> Rect {
+  let w = if width < 0 { 0 } else { clamp_coord(width) }
+  let h = if height < 0 { 0 } else { clamp_coord(height) }
+  return rect(x, y, clamp_coord(x) + w, clamp_coord(y) + h)
+}
+
+impl Rect {
+  /// The width, or 0 when the rectangle is empty.
+  fn width(view self) -> Int {
+    if self.right <= self.left { return 0 }
+    return self.right - self.left
+  }
+  /// The height, or 0 when the rectangle is empty.
+  fn height(view self) -> Int {
+    if self.bottom <= self.top { return 0 }
+    return self.bottom - self.top
+  }
+  /// True when the rectangle covers no pixel.
+  fn is_empty(view self) -> Bool { return self.right <= self.left || self.bottom <= self.top }
+  /// True when the pixel at (`x`, `y`) lies inside.
+  fn contains(view self, x: Int, y: Int) -> Bool {
+    return x >= self.left && x < self.right && y >= self.top && y < self.bottom
+  }
+  /// The overlap of two rectangles; an empty rectangle at the origin when they do not overlap.
+  fn intersect(view self, other: view Rect) -> Rect {
+    let l = math.max(self.left, other.left)
+    let t = math.max(self.top, other.top)
+    let r = math.min(self.right, other.right)
+    let b = math.min(self.bottom, other.bottom)
+    if r <= l || b <= t { return Rect { left: 0, top: 0, right: 0, bottom: 0 } }
+    return Rect { left: l, top: t, right: r, bottom: b }
+  }
+  /// The smallest rectangle holding both; an empty operand is ignored.
+  fn union(view self, other: view Rect) -> Rect {
+    if self.is_empty() { return Rect { left: other.left, top: other.top, right: other.right, bottom: other.bottom } }
+    if other.is_empty() { return Rect { left: self.left, top: self.top, right: self.right, bottom: self.bottom } }
+    return Rect {
+      left: math.min(self.left, other.left),
+      top: math.min(self.top, other.top),
+      right: math.max(self.right, other.right),
+      bottom: math.max(self.bottom, other.bottom),
+    }
+  }
+  /// The rectangle moved by (`dx`, `dy`) pixels; the offsets and the result are clamped.
+  fn offset(view self, dx: Int, dy: Int) -> Rect {
+    let x = clamp_coord(dx)
+    let y = clamp_coord(dy)
+    return rect(self.left + x, self.top + y, self.right + x, self.bottom + y)
+  }
+}
+
+/// The identity transform.
+pub fn identity() -> Matrix { return Matrix { a: UNIT16, b: 0, c: 0, d: UNIT16, e: 0, f: 0 } }
+
+/// A translation by (`x`, `y`) in 24.8 fixed point.
+pub fn translate(x: Int, y: Int) -> Matrix {
+  return Matrix { a: UNIT16, b: 0, c: 0, d: UNIT16, e: clamp_fixed(x), f: clamp_fixed(y) }
+}
+
+/// A scale by (`sx`, `sy`) in 16.16 fixed point (65536 is 1.0).
+pub fn scale(sx: Int, sy: Int) -> Matrix {
+  return Matrix { a: clamp_matrix(sx), b: 0, c: 0, d: clamp_matrix(sy), e: 0, f: 0 }
+}
+
+fn clamp_matrix(v: Int) -> Int {
+  if v < 0 - MATRIX_LIMIT { return 0 - MATRIX_LIMIT }
+  if v > MATRIX_LIMIT { return MATRIX_LIMIT }
+  return v
+}
+
+impl Matrix {
+  /// The transform that applies `other` first and then `self`. Every term is clamped to the matrix range.
+  fn concat(view self, other: view Matrix) -> Matrix {
+    let a1 = clamp_matrix(self.a)
+    let b1 = clamp_matrix(self.b)
+    let c1 = clamp_matrix(self.c)
+    let d1 = clamp_matrix(self.d)
+    let a2 = clamp_matrix(other.a)
+    let b2 = clamp_matrix(other.b)
+    let c2 = clamp_matrix(other.c)
+    let d2 = clamp_matrix(other.d)
+    let e2 = clamp_fixed(other.e)
+    let f2 = clamp_fixed(other.f)
+    return Matrix {
+      a: clamp_matrix(math.div_floor(a1 * a2 + c1 * b2, UNIT16)),
+      b: clamp_matrix(math.div_floor(b1 * a2 + d1 * b2, UNIT16)),
+      c: clamp_matrix(math.div_floor(a1 * c2 + c1 * d2, UNIT16)),
+      d: clamp_matrix(math.div_floor(b1 * c2 + d1 * d2, UNIT16)),
+      e: clamp_fixed(math.div_floor(a1 * e2 + c1 * f2, UNIT16) + clamp_fixed(self.e)),
+      f: clamp_fixed(math.div_floor(b1 * e2 + d1 * f2, UNIT16) + clamp_fixed(self.f)),
+    }
+  }
+  /// Where the transform sends `p` (24.8 in, 24.8 out, clamped to the coordinate range).
+  fn apply(view self, p: view Point) -> Point {
+    let x = clamp_fixed(p.x)
+    let y = clamp_fixed(p.y)
+    let a = clamp_matrix(self.a)
+    let b = clamp_matrix(self.b)
+    let c = clamp_matrix(self.c)
+    let d = clamp_matrix(self.d)
+    return Point {
+      x: clamp_fixed(math.div_floor(a * x + c * y, UNIT16) + clamp_fixed(self.e)),
+      y: clamp_fixed(math.div_floor(b * x + d * y, UNIT16) + clamp_fixed(self.f)),
+    }
+  }
+  /// True for the identity transform.
+  fn is_identity(view self) -> Bool {
+    return self.a == UNIT16 && self.b == 0 && self.c == 0 && self.d == UNIT16 && self.e == 0 && self.f == 0
+  }
+}
