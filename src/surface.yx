@@ -143,4 +143,57 @@ impl Surface {
       }
     }
   }
+  /// Blend the premultiplied color `src` over `area` (clipped to the surface) as if it covered each pixel only by
+  /// `cover` out of 255, the way anti-aliased edges do. With `SrcOver` the source is scaled by the coverage; with
+  /// the other modes each pixel becomes the mix `blended * cover + old * (255 - cover)`, so a coverage of 0 leaves
+  /// the surface alone and 255 is exactly `blend_rect`. `cover` is clamped to 0..=255.
+  fn blend_cover(mut self, area: view geom.Rect, src: view color.Color, mode: blend.BlendMode, cover: Int) {
+    let cv = if cover < 0 { 0 } else if cover > 255 { 255 } else { cover }
+    if cv == 0 { return }
+    if cv == 255 {
+      self.blend_rect(area, src, mode)
+      return
+    }
+    let r = area.intersect(self.bounds())
+    if r.is_empty() { return }
+    let sa = if src.a < 0 { 0 } else if src.a > 255 { 255 } else { src.a }
+    let sr = if src.r < 0 { 0 } else if src.r > sa { sa } else { src.r }
+    let sg = if src.g < 0 { 0 } else if src.g > sa { sa } else { src.g }
+    let sb = if src.b < 0 { 0 } else if src.b > sa { sa } else { src.b }
+    var over = false
+    match mode {
+      SrcOver => { over = true }
+      _ => { }
+    }
+    if over {
+      let scaled = color.Color {
+        r: color.div255(sr * cv),
+        g: color.div255(sg * cv),
+        b: color.div255(sb * cv),
+        a: color.div255(sa * cv),
+      }
+      if scaled.a == 0 { return }
+      self.blend_rect(r, scaled, mode)
+      return
+    }
+    let keep = 255 - cv
+    for y in r.top..r.bottom {
+      var o = (y * self.width + r.left) * 4
+      for _ in r.left..r.right {
+        let dr = self.pixels.at(o).to_int()
+        let dg = self.pixels.at(o + 1).to_int()
+        let db = self.pixels.at(o + 2).to_int()
+        let da = self.pixels.at(o + 3).to_int()
+        let nr = color.div255(blend.blend_channel(mode, sr, sa, dr) * cv + dr * keep)
+        let ng = color.div255(blend.blend_channel(mode, sg, sa, dg) * cv + dg * keep)
+        let nb = color.div255(blend.blend_channel(mode, sb, sa, db) * cv + db * keep)
+        let na = color.div255(blend.blend_channel(mode, sa, sa, da) * cv + da * keep)
+        self.pixels.set(o, nr.to_uint8())
+        self.pixels.set(o + 1, ng.to_uint8())
+        self.pixels.set(o + 2, nb.to_uint8())
+        self.pixels.set(o + 3, na.to_uint8())
+        o = o + 4
+      }
+    }
+  }
 }

@@ -10,6 +10,10 @@ canvas: Canvas.fn clip_bounds(view self) -> geom.Rect
 canvas: Canvas.fn clip_rect(mut self, r: view geom.Rect)
 canvas: Canvas.fn draw_line(mut self, x0: Int, y0: Int, x1: Int, y1: Int, p: view paint.Paint)
 canvas: Canvas.fn draw_rect(mut self, r: view geom.Rect, p: view paint.Paint)
+canvas: Canvas.fn fill_circle(mut self, cx: Int, cy: Int, radius: Int, p: view paint.Paint) -> Result<Int, String>
+canvas: Canvas.fn fill_oval(mut self, r: view geom.Rect, p: view paint.Paint) -> Result<Int, String>
+canvas: Canvas.fn fill_path(mut self, shape: view path.Path, p: view paint.Paint, rule: path.FillRule) -> Result<Int, String>
+canvas: Canvas.fn fill_round_rect(mut self, r: view geom.Rect, rx: Int, ry: Int, p: view paint.Paint) -> Result<Int, String>
 canvas: Canvas.fn height(view self) -> Int
 canvas: Canvas.fn into_surface(self) -> surface.Surface
 canvas: Canvas.fn pixel(view self, x: Int, y: Int) -> Option<color.Color>
@@ -17,6 +21,7 @@ canvas: Canvas.fn restore(mut self) -> Bool
 canvas: Canvas.fn save(mut self) -> Result<Int, String>
 canvas: Canvas.fn save_depth(view self) -> Int
 canvas: Canvas.fn snapshot(view self) -> surface.Surface
+canvas: Canvas.fn stroke_path(mut self, shape: view path.Path, p: view paint.Paint, style: view stroke.Stroke) -> Result<Int, String>
 canvas: Canvas.fn translate(mut self, dx: Int, dy: Int)
 canvas: Canvas.fn width(view self) -> Int
 canvas: fn canvas(target: surface.Surface) -> Canvas
@@ -41,6 +46,11 @@ diff: DiffReport.fn describe(view self) -> String
 diff: DiffReport.fn is_match(view self) -> Bool
 diff: fn diff(a: view surface.Surface, b: view surface.Surface, tolerance: Int) -> DiffReport
 diff: struct DiffReport
+edge: EdgeList.fn add(mut self, ax: Int, ay: Int, bx: Int, by: Int) -> Bool
+edge: EdgeList.fn len(view self) -> Int
+edge: fn edge_list(clip: view geom.Rect) -> EdgeList
+edge: fn from_flat(f: view path.Flat, clip: view geom.Rect, dx: Int, dy: Int) -> Result<EdgeList, String>
+edge: struct EdgeList
 geom: Matrix.fn apply(view self, p: view Point) -> Point
 geom: Matrix.fn concat(view self, other: view Matrix) -> Matrix
 geom: Matrix.fn is_identity(view self) -> Bool
@@ -55,6 +65,8 @@ geom: const FIXED_LIMIT: Int
 geom: const FIXED_ONE: Int
 geom: const UNIT16: Int
 geom: fn clamp_coord(v: Int) -> Int
+geom: fn clamp_fixed(v: Int) -> Int
+geom: fn div_round(n: Int, d: Int) -> Int
 geom: fn fixed_ceil(v: Int) -> Int
 geom: fn fixed_div(a: Int, b: Int) -> Result<Int, String>
 geom: fn fixed_floor(v: Int) -> Int
@@ -63,13 +75,16 @@ geom: fn fixed_round(v: Int) -> Int
 geom: fn identity() -> Matrix
 geom: fn rect(left: Int, top: Int, right: Int, bottom: Int) -> Rect
 geom: fn rect_xywh(x: Int, y: Int, width: Int, height: Int) -> Rect
+geom: fn rotate(degrees: Int) -> Matrix
 geom: fn scale(sx: Int, sy: Int) -> Matrix
+geom: fn skew(kx: Int, ky: Int) -> Matrix
 geom: fn to_fixed(px: Int) -> Int
 geom: fn translate(x: Int, y: Int) -> Matrix
 geom: struct Matrix
 geom: struct Point
 geom: struct Rect
 limits: const MAX_COORD: Int
+limits: const MAX_CURVE_SEGMENTS: Int
 limits: const MAX_DECODED_PIXELS: Int
 limits: const MAX_FLATTENED_EDGES: Int
 limits: const MAX_FONT_BYTES: Int
@@ -82,12 +97,66 @@ limits: const MAX_PATH_POINTS: Int
 limits: const MAX_PATH_VERBS: Int
 limits: const MAX_PNG_BYTES: Int
 limits: const MAX_SAVE_DEPTH: Int
+limits: const MAX_STROKE_POINTS: Int
+limits: const MAX_STROKE_WIDTH: Int
 limits: const MAX_SURFACE_PIXELS: Int
 limits: const MAX_SURFACE_SIDE: Int
 paint: Paint.fn with_blend(view self, mode: blend.BlendMode) -> Paint
 paint: Paint.fn with_width(view self, width: Int) -> Paint
 paint: fn paint(c: color.Color) -> Paint
 paint: struct Paint
+path: FillRule.EvenOdd
+path: FillRule.NonZero
+path: Flat.fn contours(view self) -> Int
+path: Flat.fn end_of(view self, k: Int) -> Int
+path: Path.fn bounds(view self) -> geom.Rect
+path: Path.fn is_empty(view self) -> Bool
+path: Path.fn transform(view self, m: view geom.Matrix) -> Path
+path: PathBuilder.fn close(mut self)
+path: PathBuilder.fn cubic_to(mut self, c1x: Int, c1y: Int, c2x: Int, c2y: Int, x: Int, y: Int)
+path: PathBuilder.fn finish(self) -> Result<Path, String>
+path: PathBuilder.fn line_to(mut self, x: Int, y: Int)
+path: PathBuilder.fn move_to(mut self, x: Int, y: Int)
+path: PathBuilder.fn quad_to(mut self, cx: Int, cy: Int, x: Int, y: Int)
+path: PathBuilder.fn verb_count(view self) -> Int
+path: Verb.Close
+path: Verb.Cubic
+path: Verb.Line
+path: Verb.Move
+path: Verb.Quad
+path: const DEFAULT_TOLERANCE: Int
+path: enum FillRule
+path: enum Verb
+path: fn builder() -> PathBuilder
+path: fn check(p: view Path) -> Result<Int, String>
+path: fn circle_path_fixed(cx: Int, cy: Int, radius: Int) -> Path
+path: fn flatten(p: view Path, tolerance: Int) -> Result<Flat, String>
+path: fn oval_path(r: view geom.Rect) -> Path
+path: fn oval_path_fixed(left: Int, top: Int, right: Int, bottom: Int) -> Path
+path: fn rect_path(r: view geom.Rect) -> Path
+path: fn rect_path_fixed(left: Int, top: Int, right: Int, bottom: Int) -> Path
+path: fn round_rect_path(r: view geom.Rect, rx: Int, ry: Int) -> Path
+path: fn round_rect_path_fixed(left: Int, top: Int, right: Int, bottom: Int, rx: Int, ry: Int) -> Path
+path: struct Flat
+path: struct Path
+path: struct PathBuilder
+scan: fn fill(
+stroke: Cap.Butt
+stroke: Cap.Round
+stroke: Cap.Square
+stroke: Join.Bevel
+stroke: Join.Miter
+stroke: Join.Round
+stroke: Stroke.fn with_cap(view self, cap: Cap) -> Stroke
+stroke: Stroke.fn with_join(view self, join: Join) -> Stroke
+stroke: Stroke.fn with_miter_limit(view self, limit: Int) -> Stroke
+stroke: Stroke.fn with_width_fixed(view self, width: Int) -> Stroke
+stroke: enum Cap
+stroke: enum Join
+stroke: fn outline(f: view path.Flat, st: view Stroke, clip: view geom.Rect, dx: Int, dy: Int) -> Result<edge.EdgeList, String>
+stroke: fn stroke(width: Int) -> Stroke
+stroke: struct Stroke
+surface: Surface.fn blend_cover(mut self, area: view geom.Rect, src: view color.Color, mode: blend.BlendMode, cover: Int)
 surface: Surface.fn blend_rect(mut self, area: view geom.Rect, src: view color.Color, mode: blend.BlendMode)
 surface: Surface.fn bounds(view self) -> geom.Rect
 surface: Surface.fn clear(mut self, c: view color.Color)

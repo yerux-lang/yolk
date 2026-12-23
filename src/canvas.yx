@@ -3,9 +3,13 @@
 // deterministic: the same calls always produce the same bytes.
 import blend
 import color
+import edge
 import geom
 import limits
 import paint
+import path
+import scan
+import stroke
 import surface
 
 struct State { clip: geom.Rect, tx: Int, ty: Int }
@@ -166,5 +170,46 @@ impl Canvas {
         self.target.at(0).blend_rect(span, src, p.blend)
       }
     }
+  }
+  /// Fill the path (current coordinates, 24.8 fixed point) with the paint's color and blend mode, anti-aliased, using
+  /// `rule` to decide what is inside; open subpaths are closed. Only the clip rectangle and the integer translation
+  /// apply; use `Path.transform` first for scaling, rotation or skew. Returns the number of edges that were scanned,
+  /// or an error when the path is malformed or flattens to more than `limits.MAX_FLATTENED_EDGES` segments. The
+  /// checks happen before any edge list is reserved, and nothing is drawn on an error.
+  fn fill_path(mut self, shape: view path.Path, p: view paint.Paint, rule: path.FillRule) -> Result<Int, String> {
+    let flat = path.flatten(shape, path.DEFAULT_TOLERANCE)?
+    let edges = edge.from_flat(flat, self.clip, self.tx, self.ty)?
+    if self.clip.is_empty() { return Ok(0) }
+    let src = color.premultiply(p.color)
+    scan.fill(self.target.at(0), edges, self.clip, src, p.blend, rule)
+    return Ok(edges.len())
+  }
+
+  /// Draw the outline of the path as a stroke of the shape `style` (width, joins, caps), anti-aliased, with the
+  /// paint's color and blend mode. Widths are in device pixels, so transform the path first when the width should
+  /// scale. Returns the number of edges that were scanned, or an error for a malformed path, a width above
+  /// `limits.MAX_STROKE_WIDTH`, or an outline above `limits.MAX_STROKE_POINTS` points; nothing is drawn on an error.
+  fn stroke_path(mut self, shape: view path.Path, p: view paint.Paint, style: view stroke.Stroke) -> Result<Int, String> {
+    let flat = path.flatten(shape, path.DEFAULT_TOLERANCE)?
+    let edges = stroke.outline(flat, style, self.clip, self.tx, self.ty)?
+    if self.clip.is_empty() { return Ok(0) }
+    let src = color.premultiply(p.color)
+    scan.fill(self.target.at(0), edges, self.clip, src, p.blend, path.FillRule.NonZero)
+    return Ok(edges.len())
+  }
+
+  /// Fill the ellipse inscribed in the pixel rectangle `r`.
+  fn fill_oval(mut self, r: view geom.Rect, p: view paint.Paint) -> Result<Int, String> {
+    return self.fill_path(path.oval_path(r), p, path.FillRule.NonZero)
+  }
+
+  /// Fill a circle with centre (`cx`, `cy`) and radius `radius`, in 24.8 fixed point.
+  fn fill_circle(mut self, cx: Int, cy: Int, radius: Int, p: view paint.Paint) -> Result<Int, String> {
+    return self.fill_path(path.circle_path_fixed(cx, cy, radius), p, path.FillRule.NonZero)
+  }
+
+  /// Fill the pixel rectangle `r` with rounded corners of radii `rx` and `ry` pixels (each limited to half a side).
+  fn fill_round_rect(mut self, r: view geom.Rect, rx: Int, ry: Int, p: view paint.Paint) -> Result<Int, String> {
+    return self.fill_path(path.round_rect_path(r, rx, ry), p, path.FillRule.NonZero)
   }
 }

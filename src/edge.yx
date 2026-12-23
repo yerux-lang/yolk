@@ -1,0 +1,87 @@
+// edge: the list of straight edges a fill is made of. Each edge is stored pointing down (its first end above its
+// second) with the direction it had; horizontal edges and edges that cannot touch the clip are dropped on the way
+// in. Coordinates are 24.8 fixed point. The list never holds more than `limits.MAX_FLATTENED_EDGES` edges.
+import geom
+import limits
+import path
+
+/// Straight edges for the scan converter. `x0 y0` is the upper end and `x1 y1` the lower end of edge `i`; `dir[i]`
+/// is 1 when the edge went downwards before it was oriented and -1 when it went upwards.
+pub struct EdgeList {
+  x0: List<Int>,
+  y0: List<Int>,
+  x1: List<Int>,
+  y1: List<Int>,
+  dir: List<Int>,
+  clip: geom.Rect,
+}
+
+/// An empty list that drops the edges that cannot affect the pixel rectangle `clip`: those wholly above, below or
+/// to the right of it. Edges to its left are kept because they still decide what is inside.
+pub fn edge_list(clip: view geom.Rect) -> EdgeList {
+  return EdgeList {
+    x0: List<Int>.new(),
+    y0: List<Int>.new(),
+    x1: List<Int>.new(),
+    y1: List<Int>.new(),
+    dir: List<Int>.new(),
+    clip: geom.Rect { left: clip.left, top: clip.top, right: clip.right, bottom: clip.bottom },
+  }
+}
+
+impl EdgeList {
+  /// The number of edges kept.
+  fn len(view self) -> Int { return self.dir.len() }
+
+  /// Add the edge from (`ax`, `ay`) to (`bx`, `by`), after clamping the four values to the 24.8 coordinate range.
+  /// Returns false, and adds nothing, when the list already holds `limits.MAX_FLATTENED_EDGES` edges; true
+  /// otherwise, including when the edge is dropped as horizontal or as outside the clip.
+  fn add(mut self, ax: Int, ay: Int, bx: Int, by: Int) -> Bool {
+    let x0 = geom.clamp_fixed(ax)
+    let y0 = geom.clamp_fixed(ay)
+    let x1 = geom.clamp_fixed(bx)
+    let y1 = geom.clamp_fixed(by)
+    if y0 == y1 { return true }
+    let top = if y0 < y1 { y0 } else { y1 }
+    let bottom = if y0 < y1 { y1 } else { y0 }
+    if bottom <= self.clip.top * geom.FIXED_ONE || top >= self.clip.bottom * geom.FIXED_ONE { return true }
+    let left = if x0 < x1 { x0 } else { x1 }
+    if left >= self.clip.right * geom.FIXED_ONE { return true }
+    if self.dir.len() >= limits.MAX_FLATTENED_EDGES { return false }
+    if y0 < y1 {
+      self.x0.push(x0)
+      self.y0.push(y0)
+      self.x1.push(x1)
+      self.y1.push(y1)
+      self.dir.push(1)
+    } else {
+      self.x0.push(x1)
+      self.y0.push(y1)
+      self.x1.push(x0)
+      self.y1.push(y0)
+      self.dir.push(0 - 1)
+    }
+    return true
+  }
+}
+
+/// The edges of every contour of `f`, each one closed back to its first point (a fill closes open contours), moved
+/// by (`dx`, `dy`) whole pixels and clipped to `clip`. Fails when the count would pass
+/// `limits.MAX_FLATTENED_EDGES`.
+pub fn from_flat(f: view path.Flat, clip: view geom.Rect, dx: Int, dy: Int) -> Result<EdgeList, String> {
+  var list = edge_list(clip)
+  let ox = geom.clamp_coord(dx) * geom.FIXED_ONE
+  let oy = geom.clamp_coord(dy) * geom.FIXED_ONE
+  for k in 0..f.contours() {
+    let from = f.starts.get(k)
+    let to = f.end_of(k)
+    if to - from < 2 { continue }
+    for i in from..to {
+      let j = if i + 1 < to { i + 1 } else { from }
+      if !list.add(f.xs.get(i) + ox, f.ys.get(i) + oy, f.xs.get(j) + ox, f.ys.get(j) + oy) {
+        return Err("more than {limits.MAX_FLATTENED_EDGES} edges")
+      }
+    }
+  }
+  return Ok(move list)
+}

@@ -1,0 +1,221 @@
+// scan: turns a list of edges into pixels with exact area coverage, one row at a time and in a single pass.
+//
+// For each row of pixels the active edges are cut at the row's top and bottom and, inside the row, at every pixel
+// boundary they cross. A piece that falls in one pixel adds to two cells of a per-row accumulator: its signed
+// height times the area to the right of it inside that pixel, and its signed height times the area to the left.
+// Adding the cells from left to right gives, for every pixel, the signed area of the shape inside it, in units of
+// 1/131072 of a pixel (256 sub-rows times 512). The fill rule turns that number into a coverage from 0 to 255:
+// `NonZero` clamps its magnitude to one pixel, `EvenOdd` folds it like a triangle wave of period two pixels.
+// Everything is integer arithmetic, so the same edges always give the same bytes.
+//
+// The coverage of a pixel that two parts of one shape overlap partly is the sum of their areas (then folded by the
+// rule), which is exact for shapes that do not overlap inside a pixel and a close estimate otherwise.
+import blend
+import color
+import edge
+import geom
+import path
+import surface
+import std.math as math
+
+// area units of a fully covered pixel: 256 sub-rows times 2 * 256 (the weights of the two cells)
+const FULL: Int = 131072
+
+struct Row { acc: List<Int>, width: Int, lo: Int, hi: Int }
+
+fn add_cell(r: mut Row, c: Int, v: Int) {
+  r.acc.set(c, r.acc.get(c) + v)
+  if c < r.lo { r.lo = c }
+  if c > r.hi { r.hi = c }
+}
+
+// a piece of an edge inside pixel `c`: it spans `dy` sub-rows (signed by the edge direction) and its mean x is
+// (p + q) / 2 from the left side of the pixel, with p and q in 0..=256
+fn put(r: mut Row, c: Int, p: Int, q: Int, dy: Int) {
+  if dy == 0 { return }
+  let m = p + q
+  add_cell(r, c, dy * (512 - m))
+  add_cell(r, c + 1, dy * m)
+}
+
+// the y of the point of the segment (xa, ya)-(xb, yb) whose x is `x`, rounded; xa != xb
+fn y_at(xa: Int, ya: Int, xb: Int, yb: Int, x: Int) -> Int {
+  if xb > xa { return ya + geom.div_round((yb - ya) * (x - xa), xb - xa) }
+  return ya + geom.div_round((ya - yb) * (x - xa), xa - xb)
+}
+
+// a piece whose x lies in 0..=width * 256: cut it at the pixel boundaries
+fn run(r: mut Row, xa: Int, ya: Int, xb: Int, yb: Int, s: Int) {
+  var ax = xa
+  var ay = ya
+  var bx = xb
+  var by = yb
+  if ax > bx {
+    ax = xb
+    ay = yb
+    bx = xa
+    by = ya
+  }
+  let c0 = ax / 256
+  let c1 = bx / 256
+  if c0 >= r.width { return }
+  let g = if by < ay { 0 - 1 } else { 1 }
+  if c0 == c1 {
+    put(r, c0, ax - c0 * 256, bx - c0 * 256, s * g * (by - ay))
+    return
+  }
+  var cx = ax
+  var cy = ay
+  for c in c0..c1 {
+    let bound = (c + 1) * 256
+    let ny = y_at(ax, ay, bx, by, bound)
+    put(r, c, cx - c * 256, 256, s * g * (ny - cy))
+    cx = bound
+    cy = ny
+  }
+  put(r, c1, cx - c1 * 256, bx - c1 * 256, s * g * (by - cy))
+}
+
+// a piece of an edge inside one row, any x: what lies left of the area counts as cover at its left edge, what lies
+// right of it is dropped
+fn piece(r: mut Row, xa: Int, ya: Int, xb: Int, yb: Int, s: Int) {
+  if ya == yb { return }
+  let wf = r.width * 256
+  if xa <= 0 && xb <= 0 {
+    add_cell(r, 0, s * (yb - ya) * 512)
+    return
+  }
+  if xa >= wf && xb >= wf { return }
+  if (xa < 0 && xb > 0) || (xa > 0 && xb < 0) {
+    let yc = y_at(xa, ya, xb, yb, 0)
+    piece(r, xa, ya, 0, yc, s)
+    piece(r, 0, yc, xb, yb, s)
+    return
+  }
+  if (xa < wf && xb > wf) || (xa > wf && xb < wf) {
+    let yc = y_at(xa, ya, xb, yb, wf)
+    piece(r, xa, ya, wf, yc, s)
+    piece(r, wf, yc, xb, yb, s)
+    return
+  }
+  run(r, xa, ya, xb, yb, s)
+}
+
+fn coverage(sum: Int, rule: path.FillRule) -> Int {
+  var a = if sum < 0 { 0 - sum } else { sum }
+  match rule {
+    NonZero => {
+      if a > FULL { a = FULL }
+    }
+    EvenOdd => {
+      a = a % (2 * FULL)
+      if a > FULL { a = 2 * FULL - a }
+    }
+  }
+  return (a * 255 + FULL / 2) / FULL
+}
+
+// the x of edge `e` at absolute height `y` (24.8); the edge points down, so its height is positive
+fn x_at(edges: view edge.EdgeList, e: Int, y: Int) -> Int {
+  let x0 = edges.x0.get(e)
+  let y0 = edges.y0.get(e)
+  return x0 + geom.div_round((edges.x1.get(e) - x0) * (y - y0), edges.y1.get(e) - y0)
+}
+
+/// Fill `edges` into `target` inside `area` (clipped to the surface) with the premultiplied color `src` and blend
+/// mode `mode`. Each pixel is blended once with its coverage (see `Surface.blend_cover`); pixels the shape covers
+/// completely take the exact path of `Surface.blend_rect`. Memory is one list entry per edge, per row of the area
+/// and per column of the area, all bounded by the caps of `limits.yx`.
+pub fn fill(
+  target: mut surface.Surface,
+  edges: view edge.EdgeList,
+  area: view geom.Rect,
+  src: view color.Color,
+  mode: blend.BlendMode,
+  rule: path.FillRule,
+) {
+  let a = area.intersect(target.bounds())
+  let n = edges.len()
+  if a.is_empty() || n == 0 { return }
+  let rows = a.bottom - a.top
+  let w = a.right - a.left
+  var head = List<Int>.new()
+  for _ in 0..rows { head.push(0 - 1) }
+  var next = List<Int>.new()
+  var last_x = List<Int>.new()
+  for e in 0..n {
+    next.push(0 - 1)
+    last_x.push(0)
+    let first = math.div_floor(edges.y0.get(e), 256) - a.top
+    if edges.y1.get(e) <= a.top * 256 || first >= rows { continue }
+    let r0 = if first < 0 { 0 } else { first }
+    next.set(e, head.get(r0))
+    head.set(r0, e)
+  }
+  var row = Row { acc: List<Int>.new(), width: w, lo: w + 2, hi: 0 - 1 }
+  for _ in 0..w + 2 { row.acc.push(0) }
+  var active = List<Int>.new()
+  let left_fixed = a.left * 256
+  for r in 0..rows {
+    let top = (a.top + r) * 256
+    let bottom = top + 256
+    var e = head.get(r)
+    while e >= 0 {
+      last_x.set(e, if edges.y0.get(e) >= top { edges.x0.get(e) } else { x_at(edges, e, top) })
+      active.push(e)
+      e = next.get(e)
+    }
+    if active.is_empty() { continue }
+    var keep = 0
+    for k in 0..active.len() {
+      let id = active.get(k)
+      let y0 = edges.y0.get(id)
+      let y1 = edges.y1.get(id)
+      let yt = if y0 > top { y0 } else { top }
+      let yb = if y1 < bottom { y1 } else { bottom }
+      let xt = last_x.get(id)
+      let xb = if y1 <= bottom { edges.x1.get(id) } else { x_at(edges, id, bottom) }
+      last_x.set(id, xb)
+      piece(row, xt - left_fixed, yt - top, xb - left_fixed, yb - top, edges.dir.get(id))
+      if y1 > bottom {
+        active.set(keep, id)
+        keep = keep + 1
+      }
+    }
+    active.truncate(keep)
+    if row.hi < row.lo { continue }
+    let lim = if row.hi < w - 1 { row.hi } else { w - 1 }
+    var sum = 0
+    var start = row.lo
+    var level = 0
+    for x in row.lo..lim + 1 {
+      sum = sum + row.acc.get(x)
+      let c = coverage(sum, rule)
+      if c != level {
+        if level > 0 {
+          surface_span(target, a, r, start, x, src, mode, level)
+        }
+        start = x
+        level = c
+      }
+    }
+    if level > 0 { surface_span(target, a, r, start, w, src, mode, level) }
+    for x in row.lo..row.hi + 1 { row.acc.set(x, 0) }
+    row.lo = w + 2
+    row.hi = 0 - 1
+  }
+}
+
+fn surface_span(
+  target: mut surface.Surface,
+  a: view geom.Rect,
+  r: Int,
+  from: Int,
+  to: Int,
+  src: view color.Color,
+  mode: blend.BlendMode,
+  level: Int,
+) {
+  let span = geom.Rect { left: a.left + from, top: a.top + r, right: a.left + to, bottom: a.top + r + 1 }
+  target.blend_cover(span, src, mode, level)
+}

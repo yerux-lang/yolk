@@ -1,0 +1,504 @@
+// path: outlines made of lines, quadratic curves and cubic curves, in 24.8 fixed point, and the flattening that turns
+// them into line segments. A path is built with `PathBuilder`, which checks the caps of `limits.yx` before it keeps
+// anything; flattening picks the number of segments of each curve from an integer bound on its flatness and caps it,
+// so no path, however hostile its coordinates, can produce more than `limits.MAX_FLATTENED_EDGES` segments.
+import geom
+import limits
+import std.math as math
+
+/// The flatness tolerance used by the canvas: the largest distance, in 24.8 units, between a curve and the segments
+/// that replace it (32 is an eighth of a pixel).
+pub const DEFAULT_TOLERANCE: Int = 32
+
+/// One step of a path. `Move` and `Line` take one point, `Quad` two, `Cubic` three, `Close` none.
+pub enum Verb {
+  /// Start a new subpath at a point.
+  Move,
+  /// A straight segment to a point.
+  Line,
+  /// A quadratic curve: one control point, then the end point.
+  Quad,
+  /// A cubic curve: two control points, then the end point.
+  Cubic,
+  /// Close the subpath with a straight segment back to its start.
+  Close,
+}
+derive Clone for Verb
+
+/// How overlapping areas count as inside.
+pub enum FillRule {
+  /// A point is inside when the contours wind around it a nonzero number of times.
+  NonZero,
+  /// A point is inside when a ray from it crosses an odd number of contours.
+  EvenOdd,
+}
+
+/// An outline: `verbs` in order and `points` (24.8 fixed point) that the verbs consume. Build one with
+/// `PathBuilder`; `check` validates a path assembled by hand.
+pub struct Path { verbs: List<Verb>, points: List<geom.Point> }
+derive Clone for Path
+
+/// A path flattened into polylines. Contour `k` holds the points `starts[k]` up to `starts[k + 1]` (or the end
+/// for the last one) of `xs` and `ys` (24.8 fixed point). `smooth[i]` is true for a point that lies inside a
+/// flattened curve rather than at a corner of the path, and `closed[k]` tells whether contour `k` ended with a
+/// close.
+pub struct Flat { xs: List<Int>, ys: List<Int>, smooth: List<Bool>, starts: List<Int>, closed: List<Bool> }
+
+/// Collects the verbs and points of a path. Every call checks the caps first, so the builder never holds more than
+/// `limits.MAX_PATH_VERBS` verbs or `limits.MAX_PATH_POINTS` points; the first problem is remembered and reported by
+/// `finish`. Coordinates are 24.8 fixed point and are clamped to plus or minus `geom.FIXED_LIMIT`.
+pub struct PathBuilder {
+  path: Path,
+  failed: String,
+  start: geom.Point,
+  current: Bool,
+  open: Bool,
+}
+
+/// A builder with no verbs.
+pub fn builder() -> PathBuilder {
+  return PathBuilder {
+    path: Path { verbs: List<Verb>.new(), points: List<geom.Point>.new() },
+    failed: String.from(""),
+    start: geom.Point { x: 0, y: 0 },
+    current: false,
+    open: false,
+  }
+}
+
+fn fail(b: mut PathBuilder, message: view String) {
+  if b.failed.len() == 0 { b.failed = "{message}" }
+}
+
+// true when `verbs` more verbs and `points` more points fit; otherwise the builder remembers why not
+fn room(b: mut PathBuilder, verbs: Int, points: Int) -> Bool {
+  if b.failed.len() > 0 { return false }
+  if b.path.verbs.len() + verbs > limits.MAX_PATH_VERBS {
+    fail(b, "path has more than {limits.MAX_PATH_VERBS} verbs")
+    return false
+  }
+  if b.path.points.len() + points > limits.MAX_PATH_POINTS {
+    fail(b, "path has more than {limits.MAX_PATH_POINTS} points")
+    return false
+  }
+  return true
+}
+
+fn point(x: Int, y: Int) -> geom.Point {
+  return geom.Point { x: geom.clamp_fixed(x), y: geom.clamp_fixed(y) }
+}
+
+// the segment verbs need an open subpath: after a close, a new one starts where the last one started
+fn prepare(b: mut PathBuilder, verbs: Int, points: Int, name: view Text) -> Bool {
+  if b.failed.len() > 0 { return false }
+  if !b.current {
+    fail(b, "{name} before move_to")
+    return false
+  }
+  if b.open { return room(b, verbs, points) }
+  if !room(b, verbs + 1, points + 1) { return false }
+  b.path.verbs.push(Verb.Move)
+  b.path.points.push(b.start)
+  b.open = true
+  return true
+}
+
+impl PathBuilder {
+  /// Start a new subpath at (`x`, `y`).
+  fn move_to(mut self, x: Int, y: Int) {
+    if !room(self, 1, 1) { return }
+    let p = point(x, y)
+    self.path.verbs.push(Verb.Move)
+    self.path.points.push(p)
+    self.start = p
+    self.current = true
+    self.open = true
+  }
+
+  /// A straight segment to (`x`, `y`). Without a `move_to` first, `finish` fails.
+  fn line_to(mut self, x: Int, y: Int) {
+    if !prepare(self, 1, 1, "line_to") { return }
+    self.path.verbs.push(Verb.Line)
+    self.path.points.push(point(x, y))
+  }
+
+  /// A quadratic curve with control point (`cx`, `cy`) ending at (`x`, `y`).
+  fn quad_to(mut self, cx: Int, cy: Int, x: Int, y: Int) {
+    if !prepare(self, 1, 2, "quad_to") { return }
+    self.path.verbs.push(Verb.Quad)
+    self.path.points.push(point(cx, cy))
+    self.path.points.push(point(x, y))
+  }
+
+  /// A cubic curve with control points (`c1x`, `c1y`) and (`c2x`, `c2y`) ending at (`x`, `y`).
+  fn cubic_to(mut self, c1x: Int, c1y: Int, c2x: Int, c2y: Int, x: Int, y: Int) {
+    if !prepare(self, 1, 3, "cubic_to") { return }
+    self.path.verbs.push(Verb.Cubic)
+    self.path.points.push(point(c1x, c1y))
+    self.path.points.push(point(c2x, c2y))
+    self.path.points.push(point(x, y))
+  }
+
+  /// Close the open subpath with a segment back to its start; does nothing when no subpath is open.
+  fn close(mut self) {
+    if !self.open { return }
+    if !room(self, 1, 0) { return }
+    self.path.verbs.push(Verb.Close)
+    self.open = false
+  }
+
+  /// The number of verbs so far.
+  fn verb_count(view self) -> Int { return self.path.verbs.len() }
+
+  /// The path, or the first error: a segment before any `move_to`, more verbs than `limits.MAX_PATH_VERBS` or more
+  /// points than `limits.MAX_PATH_POINTS`.
+  fn finish(self) -> Result<Path, String> {
+    if self.failed.len() > 0 { return Err("{self.failed}") }
+    return Ok(self.path.clone())
+  }
+}
+
+fn points_of(v: Verb) -> Int {
+  match v {
+    Move => { return 1 }
+    Line => { return 1 }
+    Quad => { return 2 }
+    Cubic => { return 3 }
+    Close => { return 0 }
+  }
+}
+
+/// Validate a path, however it was made: no more verbs or points than the caps allow, and exactly the number of
+/// points its verbs consume. Returns the number of points on success.
+pub fn check(p: view Path) -> Result<Int, String> {
+  if p.verbs.len() > limits.MAX_PATH_VERBS { return Err("path has more than {limits.MAX_PATH_VERBS} verbs") }
+  if p.points.len() > limits.MAX_PATH_POINTS { return Err("path has more than {limits.MAX_PATH_POINTS} points") }
+  var need = 0
+  for i in 0..p.verbs.len() { need = need + points_of(p.verbs.get(i)) }
+  if need != p.points.len() {
+    return Err("path verbs need {need} points but it holds {p.points.len()}")
+  }
+  return Ok(need)
+}
+
+impl Path {
+  /// True when the path has no verb.
+  fn is_empty(view self) -> Bool { return self.verbs.is_empty() }
+
+  /// The path with every point sent through the matrix. Each point is clamped to the coordinate range before any
+  /// multiplication and the result is clamped again, so nothing overflows; curves stay curves because an affine
+  /// map keeps control points.
+  fn transform(view self, m: view geom.Matrix) -> Path {
+    var out = Path { verbs: self.verbs.copy(), points: List<geom.Point>.new() }
+    for i in 0..self.points.len() {
+      let p = self.points.get(i)
+      out.points.push(m.apply(p))
+    }
+    return out
+  }
+
+  /// The smallest pixel rectangle that holds every point of the path, control points included (so it also holds
+  /// the curves); empty when the path has no point.
+  fn bounds(view self) -> geom.Rect {
+    if self.points.is_empty() { return geom.Rect { left: 0, top: 0, right: 0, bottom: 0 } }
+    var lo_x = self.points.get(0).x
+    var hi_x = lo_x
+    var lo_y = self.points.get(0).y
+    var hi_y = lo_y
+    for i in 1..self.points.len() {
+      let p = self.points.get(i)
+      lo_x = math.min(lo_x, p.x)
+      hi_x = math.max(hi_x, p.x)
+      lo_y = math.min(lo_y, p.y)
+      hi_y = math.max(hi_y, p.y)
+    }
+    return geom.Rect {
+      left: geom.fixed_floor(lo_x),
+      top: geom.fixed_floor(lo_y),
+      right: geom.fixed_ceil(hi_x),
+      bottom: geom.fixed_ceil(hi_y),
+    }
+  }
+}
+
+// ---- flattening ---------------------------------------------------------------------------------------------------
+
+fn abs(v: Int) -> Int { return if v < 0 { 0 - v } else { v } }
+
+// segments for a curve whose second differences add up to `bound` (24.8 units): the smallest n with
+// `bound / (4 n^2) <= tolerance`, capped at `limits.MAX_CURVE_SEGMENTS`
+fn segments(bound: Int, tolerance: Int, scale_num: Int, scale_den: Int) -> Int {
+  let q = bound * scale_num / (scale_den * tolerance)
+  let n = math.isqrt(q) + 1
+  return if n > limits.MAX_CURVE_SEGMENTS { limits.MAX_CURVE_SEGMENTS } else { n }
+}
+
+fn begin(f: mut Flat, x: Int, y: Int) {
+  f.starts.push(f.xs.len())
+  f.closed.push(false)
+  f.xs.push(x)
+  f.ys.push(y)
+  f.smooth.push(false)
+}
+
+// true when `extra` more points still fit under the edge cap (each contour also counts one closing edge)
+fn fits(f: view Flat, extra: Int) -> Bool {
+  return f.xs.len() + f.starts.len() + extra <= limits.MAX_FLATTENED_EDGES
+}
+
+fn push_point(f: mut Flat, x: Int, y: Int, smooth: Bool) {
+  f.xs.push(x)
+  f.ys.push(y)
+  f.smooth.push(smooth)
+}
+
+fn flatten_quad(f: mut Flat, x0: Int, y0: Int, x1: Int, y1: Int, x2: Int, y2: Int, tolerance: Int) -> Bool {
+  let bound = abs(x0 - 2 * x1 + x2) + abs(y0 - 2 * y1 + y2)
+  let n = segments(bound, tolerance, 1, 4)
+  if !fits(f, n) { return false }
+  let nn = n * n
+  for i in 1..n {
+    let j = n - i
+    let w0 = j * j
+    let w1 = 2 * j * i
+    let w2 = i * i
+    let x = geom.div_round(x0 * w0 + x1 * w1 + x2 * w2, nn)
+    let y = geom.div_round(y0 * w0 + y1 * w1 + y2 * w2, nn)
+    push_point(f, x, y, true)
+  }
+  push_point(f, x2, y2, false)
+  return true
+}
+
+fn flatten_cubic(f: mut Flat, x0: Int, y0: Int, x1: Int, y1: Int, x2: Int, y2: Int, x3: Int, y3: Int, tolerance: Int) -> Bool {
+  let b1 = abs(x0 - 2 * x1 + x2) + abs(y0 - 2 * y1 + y2)
+  let b2 = abs(x1 - 2 * x2 + x3) + abs(y1 - 2 * y2 + y3)
+  let n = segments(math.max(b1, b2), tolerance, 3, 4)
+  if !fits(f, n) { return false }
+  let nnn = n * n * n
+  for i in 1..n {
+    let j = n - i
+    let w0 = j * j * j
+    let w1 = 3 * j * j * i
+    let w2 = 3 * j * i * i
+    let w3 = i * i * i
+    let x = geom.div_round(x0 * w0 + x1 * w1 + x2 * w2 + x3 * w3, nnn)
+    let y = geom.div_round(y0 * w0 + y1 * w1 + y2 * w2 + y3 * w3, nnn)
+    push_point(f, x, y, true)
+  }
+  push_point(f, x3, y3, false)
+  return true
+}
+
+/// Flatten `p` into line segments. Quadratic and cubic curves become runs of segments that stay within `tolerance`
+/// (24.8 units, clamped to 1..=4096) of the curve, except that no curve gets more than `limits.MAX_CURVE_SEGMENTS`
+/// segments. Fails when the path is malformed (see `check`), when a segment follows no `Move`, or when the total
+/// would pass `limits.MAX_FLATTENED_EDGES`; the cap is checked before each run of points is added.
+pub fn flatten(p: view Path, tolerance: Int) -> Result<Flat, String> {
+  let _ = check(p)?
+  let tol = if tolerance < 1 { 1 } else if tolerance > 4096 { 4096 } else { tolerance }
+  var f = Flat {
+    xs: List<Int>.new(),
+    ys: List<Int>.new(),
+    smooth: List<Bool>.new(),
+    starts: List<Int>.new(),
+    closed: List<Bool>.new(),
+  }
+  var pi = 0
+  var cx = 0
+  var cy = 0
+  var sx = 0
+  var sy = 0
+  var open = false
+  var have = false
+  for i in 0..p.verbs.len() {
+    let v = p.verbs.get(i)
+    var starts = false
+    match v {
+      Move => { starts = true }
+      Close => { }
+      _ => { }
+    }
+    if starts {
+      if !fits(f, 1) { return Err("path flattens to more than {limits.MAX_FLATTENED_EDGES} edges") }
+      let q = p.points.get(pi)
+      pi = pi + 1
+      begin(f, q.x, q.y)
+      cx = q.x
+      cy = q.y
+      sx = q.x
+      sy = q.y
+      open = true
+      have = true
+      continue
+    }
+    var closing = false
+    match v {
+      Close => { closing = true }
+      _ => { }
+    }
+    if closing {
+      if open {
+        let k = f.closed.len() - 1
+        f.closed.set(k, true)
+        open = false
+        cx = sx
+        cy = sy
+      }
+      continue
+    }
+    if !have { return Err("path segment before move_to") }
+    if !open {
+      if !fits(f, 1) { return Err("path flattens to more than {limits.MAX_FLATTENED_EDGES} edges") }
+      begin(f, sx, sy)
+      open = true
+    }
+    var ok = true
+    match v {
+      Line => {
+        let q = p.points.get(pi)
+        pi = pi + 1
+        if fits(f, 1) {
+          push_point(f, q.x, q.y, false)
+          cx = q.x
+          cy = q.y
+        } else {
+          ok = false
+        }
+      }
+      Quad => {
+        let c = p.points.get(pi)
+        let q = p.points.get(pi + 1)
+        pi = pi + 2
+        ok = flatten_quad(f, cx, cy, c.x, c.y, q.x, q.y, tol)
+        cx = q.x
+        cy = q.y
+      }
+      Cubic => {
+        let c1 = p.points.get(pi)
+        let c2 = p.points.get(pi + 1)
+        let q = p.points.get(pi + 2)
+        pi = pi + 3
+        ok = flatten_cubic(f, cx, cy, c1.x, c1.y, c2.x, c2.y, q.x, q.y, tol)
+        cx = q.x
+        cy = q.y
+      }
+      _ => { }
+    }
+    if !ok { return Err("path flattens to more than {limits.MAX_FLATTENED_EDGES} edges") }
+  }
+  return Ok(move f)
+}
+
+impl Flat {
+  /// The number of contours.
+  fn contours(view self) -> Int { return self.starts.len() }
+
+  /// The index in `xs` and `ys` just past the last point of contour `k`.
+  fn end_of(view self, k: Int) -> Int {
+    if k + 1 < self.starts.len() { return self.starts.get(k + 1) }
+    return self.xs.len()
+  }
+}
+
+// ---- shapes -------------------------------------------------------------------------------------------------------
+
+// the control-point distance of a quarter circle as a share of its radius, 0.5522847498 in 16.16
+const KAPPA: Int = 36195
+
+fn kappa(extent: Int) -> Int { return geom.div_round(extent * KAPPA, geom.UNIT16) }
+
+/// A closed rectangle path from its edges in 24.8 fixed point (swapped edges are put in order).
+pub fn rect_path_fixed(left: Int, top: Int, right: Int, bottom: Int) -> Path {
+  let l = math.min(geom.clamp_fixed(left), geom.clamp_fixed(right))
+  let r = math.max(geom.clamp_fixed(left), geom.clamp_fixed(right))
+  let t = math.min(geom.clamp_fixed(top), geom.clamp_fixed(bottom))
+  let b = math.max(geom.clamp_fixed(top), geom.clamp_fixed(bottom))
+  var pb = builder()
+  pb.move_to(l, t)
+  pb.line_to(r, t)
+  pb.line_to(r, b)
+  pb.line_to(l, b)
+  pb.close()
+  return pb.finish().unwrap()
+}
+
+/// A closed rectangle path covering the pixel rectangle `r`.
+pub fn rect_path(r: view geom.Rect) -> Path {
+  return rect_path_fixed(geom.to_fixed(r.left), geom.to_fixed(r.top), geom.to_fixed(r.right), geom.to_fixed(r.bottom))
+}
+
+/// A closed ellipse path inscribed in the box given in 24.8 fixed point, made of four cubic curves (the largest
+/// error against a true ellipse is about 0.03 percent of the radius).
+pub fn oval_path_fixed(left: Int, top: Int, right: Int, bottom: Int) -> Path {
+  let l = math.min(geom.clamp_fixed(left), geom.clamp_fixed(right))
+  let r = math.max(geom.clamp_fixed(left), geom.clamp_fixed(right))
+  let t = math.min(geom.clamp_fixed(top), geom.clamp_fixed(bottom))
+  let b = math.max(geom.clamp_fixed(top), geom.clamp_fixed(bottom))
+  let cx = math.div_floor(l + r, 2)
+  let cy = math.div_floor(t + b, 2)
+  let kxr = kappa(r - cx)
+  let kxl = kappa(cx - l)
+  let kyt = kappa(cy - t)
+  let kyb = kappa(b - cy)
+  var pb = builder()
+  pb.move_to(r, cy)
+  pb.cubic_to(r, cy + kyb, cx + kxr, b, cx, b)
+  pb.cubic_to(cx - kxl, b, l, cy + kyb, l, cy)
+  pb.cubic_to(l, cy - kyt, cx - kxl, t, cx, t)
+  pb.cubic_to(cx + kxr, t, r, cy - kyt, r, cy)
+  pb.close()
+  return pb.finish().unwrap()
+}
+
+/// A closed ellipse path inscribed in the pixel rectangle `r`.
+pub fn oval_path(r: view geom.Rect) -> Path {
+  return oval_path_fixed(geom.to_fixed(r.left), geom.to_fixed(r.top), geom.to_fixed(r.right), geom.to_fixed(r.bottom))
+}
+
+/// A closed circle path with centre (`cx`, `cy`) and radius `radius`, all in 24.8 fixed point (a negative radius
+/// counts as 0).
+pub fn circle_path_fixed(cx: Int, cy: Int, radius: Int) -> Path {
+  let r = if radius < 0 { 0 } else { geom.clamp_fixed(radius) }
+  let x = geom.clamp_fixed(cx)
+  let y = geom.clamp_fixed(cy)
+  return oval_path_fixed(x - r, y - r, x + r, y + r)
+}
+
+/// A closed rounded rectangle path from its edges and corner radii in 24.8 fixed point. Each radius is limited to
+/// half of its side; a radius of 0 gives square corners.
+pub fn round_rect_path_fixed(left: Int, top: Int, right: Int, bottom: Int, rx: Int, ry: Int) -> Path {
+  let l = math.min(geom.clamp_fixed(left), geom.clamp_fixed(right))
+  let r = math.max(geom.clamp_fixed(left), geom.clamp_fixed(right))
+  let t = math.min(geom.clamp_fixed(top), geom.clamp_fixed(bottom))
+  let b = math.max(geom.clamp_fixed(top), geom.clamp_fixed(bottom))
+  let ax = math.min(math.max(rx, 0), (r - l) / 2)
+  let ay = math.min(math.max(ry, 0), (b - t) / 2)
+  if ax == 0 || ay == 0 { return rect_path_fixed(l, t, r, b) }
+  let kx = kappa(ax)
+  let ky = kappa(ay)
+  var pb = builder()
+  pb.move_to(l + ax, t)
+  pb.line_to(r - ax, t)
+  pb.cubic_to(r - ax + kx, t, r, t + ay - ky, r, t + ay)
+  pb.line_to(r, b - ay)
+  pb.cubic_to(r, b - ay + ky, r - ax + kx, b, r - ax, b)
+  pb.line_to(l + ax, b)
+  pb.cubic_to(l + ax - kx, b, l, b - ay + ky, l, b - ay)
+  pb.line_to(l, t + ay)
+  pb.cubic_to(l, t + ay - ky, l + ax - kx, t, l + ax, t)
+  pb.close()
+  return pb.finish().unwrap()
+}
+
+/// A closed rounded rectangle path covering the pixel rectangle `r` with corner radii `rx` and `ry` in pixels.
+pub fn round_rect_path(r: view geom.Rect, rx: Int, ry: Int) -> Path {
+  return round_rect_path_fixed(
+    geom.to_fixed(r.left),
+    geom.to_fixed(r.top),
+    geom.to_fixed(r.right),
+    geom.to_fixed(r.bottom),
+    geom.to_fixed(rx),
+    geom.to_fixed(ry),
+  )
+}

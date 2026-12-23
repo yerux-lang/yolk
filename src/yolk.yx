@@ -18,9 +18,13 @@ import canvas
 import codec_png
 import color
 import diff
+import edge
 import geom
 import limits
 import paint
+import path
+import scan
+import stroke
 import surface
 
 /// The version of the library.
@@ -40,6 +44,12 @@ pub type Paint = paint.Paint
 pub type BlendMode = blend.BlendMode
 /// The result of comparing two surfaces.
 pub type DiffReport = diff.DiffReport
+/// An outline of lines and curves; build one with `path.builder`.
+pub type Path = path.Path
+/// How overlapping areas count as inside.
+pub type FillRule = path.FillRule
+/// The width, joins and caps of a stroke.
+pub type Stroke = stroke.Stroke
 
 /// A transparent surface; see `surface.surface` for the limits that make it fail.
 pub fn new_surface(width: Int, height: Int) -> Result<Surface, String> { return surface.surface(width, height) }

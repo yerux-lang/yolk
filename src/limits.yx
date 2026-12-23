@@ -5,12 +5,18 @@
 pub const MAX_SURFACE_SIDE: Int = 8192
 /// Largest number of pixels of a surface (32 Mpx, 128 MiB of RGBA8).
 pub const MAX_SURFACE_PIXELS: Int = 33554432
-/// Largest number of path verbs (reserved for the path module of phase 2).
+/// Largest number of path verbs.
 pub const MAX_PATH_VERBS: Int = 100000
-/// Largest number of path points (reserved for phase 2).
+/// Largest number of path points (control points included).
 pub const MAX_PATH_POINTS: Int = 400000
-/// Largest number of flattened edges of one fill (reserved for phase 2).
+/// Largest number of flattened line segments of one fill or stroke, closing edges included.
 pub const MAX_FLATTENED_EDGES: Int = 1000000
+/// Largest number of line segments one quadratic or cubic curve is flattened into.
+pub const MAX_CURVE_SEGMENTS: Int = 1024
+/// Largest width of a stroke, in pixels.
+pub const MAX_STROKE_WIDTH: Int = 1024
+/// Largest number of points the outline of one stroke may have (joins and caps included).
+pub const MAX_STROKE_POINTS: Int = 1000000
 /// Deepest nesting of `Canvas.save`.
 pub const MAX_SAVE_DEPTH: Int = 64
 /// Largest number of gradient stops (reserved for phase 3).

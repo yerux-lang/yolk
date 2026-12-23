@@ -1,0 +1,363 @@
+// stroke: the outline of a line with thickness. A flattened contour becomes one polygon (two for a closed contour):
+// the offset of the contour to its left, traversed forward, then the cap at its end, then the offset to its right
+// (the left offset of the reversed contour), then the cap at its start. Corners get a join on the outer side; on the
+// inner side the two offsets meet at their crossing, or pass through the corner when the segments are too short to
+// reach it. The polygon is filled with the non-zero rule, so the loops that very short segments leave do no harm.
+// Everything is integer arithmetic on 24.8 values; every length is computed after clamping so nothing overflows.
+import edge
+import geom
+import limits
+import path
+import std.math as math
+
+// the largest distance between an arc of a round join or cap and the points that replace it, in 24.8 units
+const ARC_TOLERANCE: Int = 16
+const MIN_MITER: Int = 65536
+const MAX_MITER: Int = 6553600
+
+/// How two segments of a stroke meet at a corner.
+pub enum Join {
+  /// The outer edges are extended until they meet in a point, unless that point is farther than the miter limit
+  /// allows; then the corner is cut off like a `Bevel`.
+  Miter,
+  /// The corner is cut by a straight line between the two outer corners of the segments.
+  Bevel,
+  /// The corner is a circular arc around the vertex.
+  Round,
+}
+
+/// How the two ends of an open contour finish.
+pub enum Cap {
+  /// The stroke stops flat at the end point.
+  Butt,
+  /// The stroke goes on for half its width past the end point, with a flat end.
+  Square,
+  /// The stroke ends in a half circle around the end point.
+  Round,
+}
+
+/// The shape of a stroke. `width` is in 24.8 fixed point (256 is one pixel) and `miter_limit` in 16.16: the longest
+/// miter, as a multiple of the stroke width, that a `Miter` join keeps (the default is 4.0).
+pub struct Stroke { width: Int, join: Join, cap: Cap, miter_limit: Int }
+
+/// A stroke `width` pixels wide (clamped to the coordinate range; `outline` refuses widths above
+/// `limits.MAX_STROKE_WIDTH`) with miter joins, butt caps and a miter limit of 4.
+pub fn stroke(width: Int) -> Stroke {
+  return Stroke { width: geom.to_fixed(width), join: Join.Miter, cap: Cap.Butt, miter_limit: 262144 }
+}
+
+impl Stroke {
+  /// The same stroke with a width in 24.8 fixed point, so that widths of a fraction of a pixel are possible.
+  fn with_width_fixed(view self, width: Int) -> Stroke {
+    return Stroke { width: geom.clamp_fixed(width), join: self.join, cap: self.cap, miter_limit: self.miter_limit }
+  }
+  /// The same stroke with another join.
+  fn with_join(view self, join: Join) -> Stroke {
+    return Stroke { width: self.width, join: join, cap: self.cap, miter_limit: self.miter_limit }
+  }
+  /// The same stroke with another cap.
+  fn with_cap(view self, cap: Cap) -> Stroke {
+    return Stroke { width: self.width, join: self.join, cap: cap, miter_limit: self.miter_limit }
+  }
+  /// The same stroke with another miter limit (16.16 fixed point, clamped to 1.0 up to 100.0).
+  fn with_miter_limit(view self, limit: Int) -> Stroke {
+    return Stroke { width: self.width, join: self.join, cap: self.cap, miter_limit: limit }
+  }
+}
+
+struct V2 { x: Int, y: Int }
+
+struct Sink { xs: List<Int>, ys: List<Int>, total: Int, over: Bool }
+
+fn abs(v: Int) -> Int { return if v < 0 { 0 - v } else { v } }
+
+// the length of (dx, dy) for components below 2^31 in magnitude: the squares would overflow near that bound, so
+// large vectors are measured at a quarter of their size
+fn hypot(dx: Int, dy: Int) -> Int {
+  let ax = abs(dx)
+  let ay = abs(dy)
+  if ax >= 1073741824 || ay >= 1073741824 {
+    let qx = ax / 4
+    let qy = ay / 4
+    return math.isqrt(qx * qx + qy * qy) * 4
+  }
+  return math.isqrt(ax * ax + ay * ay)
+}
+
+fn pt(s: mut Sink, x: Int, y: Int) {
+  if s.total >= limits.MAX_STROKE_POINTS {
+    s.over = true
+    return
+  }
+  s.xs.push(x)
+  s.ys.push(y)
+  s.total = s.total + 1
+}
+
+// the unit direction of a segment turned a quarter to the left and scaled to `hw`
+fn normal(ax: Int, ay: Int, bx: Int, by: Int, hw: Int) -> V2 {
+  let dx = bx - ax
+  let dy = by - ay
+  let len = hypot(dx, dy)
+  return V2 { x: geom.div_round(0 - dy * hw, len), y: geom.div_round(dx * hw, len) }
+}
+
+// the points strictly between a and b of the circular arc around (cx, cy), where a and b are vectors of length
+// about r. `hint` points at the middle of the arc and is used only when a and b are nearly opposite.
+fn arc(s: mut Sink, cx: Int, cy: Int, a: V2, b: V2, r: Int, hint: V2, depth: Int) {
+  if s.over || depth > 12 { return }
+  let mx = a.x + b.x
+  let my = a.y + b.y
+  let m = hypot(mx, my)
+  var mid = V2 { x: 0, y: 0 }
+  if m * 8 >= r && m > 0 {
+    // the middle of the chord is m / 2 from the centre; the arc bulges r - m / 2 beyond it
+    if 2 * r - m <= 2 * ARC_TOLERANCE { return }
+    mid = V2 { x: geom.div_round(mx * r, m), y: geom.div_round(my * r, m) }
+  } else {
+    let hl = hypot(hint.x, hint.y)
+    if hl == 0 {
+      mid = V2 { x: 0 - a.y, y: a.x }
+    } else {
+      mid = V2 { x: geom.div_round(hint.x * r, hl), y: geom.div_round(hint.y * r, hl) }
+    }
+  }
+  let none = V2 { x: 0, y: 0 }
+  arc(s, cx, cy, a, mid, r, none, depth + 1)
+  pt(s, cx + mid.x, cy + mid.y)
+  arc(s, cx, cy, mid, b, r, none, depth + 1)
+}
+
+// the point where the offsets of two segments meet: the vertex plus (n0 + n1) scaled to reach both offset lines
+fn tip(px: Int, py: Int, n0: V2, n1: V2, hw: Int) -> V2 {
+  let sx = n0.x + n1.x
+  let sy = n0.y + n1.y
+  let sq = sx * sx + sy * sy
+  return V2 { x: px + geom.div_round(sx * 2 * hw * hw, sq), y: py + geom.div_round(sy * 2 * hw * hw, sq) }
+}
+
+// the left offset around the corner at (px, py) between a segment of length `l0` with left normal n0 and the next
+// one, of length `l1`, with left normal n1
+fn corner(s: mut Sink, px: Int, py: Int, n0: V2, n1: V2, l0: Int, l1: Int, kind: Join, limit: Int, hw: Int) {
+  let ax = px + n0.x
+  let ay = py + n0.y
+  let bx = px + n1.x
+  let by = py + n1.y
+  if n0.x == n1.x && n0.y == n1.y {
+    pt(s, ax, ay)
+    return
+  }
+  let cross = n0.x * n1.y - n0.y * n1.x
+  let dot = n0.x * n1.x + n0.y * n1.y
+  if cross > 0 {
+    // inner side: the offsets cross when both segments are long enough to reach the crossing
+    let den = hw * hw + dot
+    if den > 0 {
+      let need = hw * cross / den + 1
+      if l0 >= need && l1 >= need {
+        let t = tip(px, py, n0, n1, hw)
+        pt(s, t.x, t.y)
+        return
+      }
+    }
+    pt(s, ax, ay)
+    pt(s, px, py)
+    pt(s, bx, by)
+    return
+  }
+  if cross == 0 && dot > 0 {
+    pt(s, ax, ay)
+    return
+  }
+  match kind {
+    Bevel => {
+      pt(s, ax, ay)
+      pt(s, bx, by)
+    }
+    Miter => {
+      let sx = n0.x + n1.x
+      let sy = n0.y + n1.y
+      let sl = hypot(sx, sy)
+      if sl > 0 && sl * limit >= 2 * hw * 65536 {
+        let t = tip(px, py, n0, n1, hw)
+        pt(s, t.x, t.y)
+      } else {
+        pt(s, ax, ay)
+        pt(s, bx, by)
+      }
+    }
+    Round => {
+      pt(s, ax, ay)
+      arc(s, px, py, n0, n1, hw, V2 { x: n0.y - n1.y, y: n1.x - n0.x }, 0)
+      pt(s, bx, by)
+    }
+  }
+}
+
+// the end of a contour: after the point at the vertex plus n and before the point at the vertex minus n, where n is
+// the left normal of the last segment and the stroke runs on in the direction (n.y, -n.x)
+fn end_cap(s: mut Sink, px: Int, py: Int, n: V2, kind: Cap, hw: Int) {
+  let fx = n.y
+  let fy = 0 - n.x
+  match kind {
+    Butt => { }
+    Square => {
+      pt(s, px + n.x + fx, py + n.y + fy)
+      pt(s, px - n.x + fx, py - n.y + fy)
+    }
+    Round => {
+      arc(s, px, py, n, V2 { x: 0 - n.x, y: 0 - n.y }, hw, V2 { x: fx, y: fy }, 0)
+    }
+  }
+}
+
+// the left offset of the polyline (xs, ys), forward; `smooth[i]` marks vertices inside a curve
+fn side(
+  s: mut Sink,
+  xs: view List<Int>,
+  ys: view List<Int>,
+  smooth: view List<Bool>,
+  closed: Bool,
+  st: view Stroke,
+  hw: Int,
+  limit: Int,
+) {
+  let n = xs.len()
+  let segs = if closed { n } else { n - 1 }
+  var nrm = List<V2>.new()
+  var len = List<Int>.new()
+  for i in 0..segs {
+    let j = if i + 1 < n { i + 1 } else { 0 }
+    nrm.push(normal(xs.get(i), ys.get(i), xs.get(j), ys.get(j), hw))
+    len.push(hypot(xs.get(j) - xs.get(i), ys.get(j) - ys.get(i)))
+  }
+  if !closed { pt(s, xs.get(0) + nrm.get(0).x, ys.get(0) + nrm.get(0).y) }
+  let first = if closed { 0 } else { 1 }
+  let stop = if closed { n } else { n - 1 }
+  for i in first..stop {
+    let prev = if i == 0 { n - 1 } else { i - 1 }
+    var kind = st.join
+    if smooth.get(i) {
+      match st.join {
+        Round => { kind = Join.Round }
+        _ => { kind = Join.Miter }
+      }
+    }
+    corner(s, xs.get(i), ys.get(i), nrm.get(prev), nrm.get(i), len.get(prev), len.get(i), kind, limit, hw)
+  }
+  if !closed {
+    let k = segs - 1
+    pt(s, xs.get(n - 1) + nrm.get(k).x, ys.get(n - 1) + nrm.get(k).y)
+  }
+}
+
+fn emit(s: mut Sink, edges: mut edge.EdgeList, ox: Int, oy: Int) -> Bool {
+  let n = s.xs.len()
+  var ok = true
+  if n >= 3 {
+    for i in 0..n {
+      let j = if i + 1 < n { i + 1 } else { 0 }
+      if !edges.add(s.xs.get(i) + ox, s.ys.get(i) + oy, s.xs.get(j) + ox, s.ys.get(j) + oy) { ok = false }
+    }
+  }
+  s.xs.clear()
+  s.ys.clear()
+  return ok
+}
+
+// a contour of one point: nothing for butt caps, a square for square caps and a circle for round caps
+fn dot(s: mut Sink, px: Int, py: Int, cap: Cap, hw: Int) {
+  match cap {
+    Butt => { }
+    Square => {
+      pt(s, px - hw, py - hw)
+      pt(s, px + hw, py - hw)
+      pt(s, px + hw, py + hw)
+      pt(s, px - hw, py + hw)
+    }
+    Round => {
+      let e = V2 { x: hw, y: 0 }
+      let so = V2 { x: 0, y: hw }
+      let w = V2 { x: 0 - hw, y: 0 }
+      let nn = V2 { x: 0, y: 0 - hw }
+      let none = V2 { x: 0, y: 0 }
+      pt(s, px + e.x, py + e.y)
+      arc(s, px, py, e, so, hw, none, 1)
+      pt(s, px + so.x, py + so.y)
+      arc(s, px, py, so, w, hw, none, 1)
+      pt(s, px + w.x, py + w.y)
+      arc(s, px, py, w, nn, hw, none, 1)
+      pt(s, px + nn.x, py + nn.y)
+      arc(s, px, py, nn, e, hw, none, 1)
+    }
+  }
+}
+
+/// The edges of the stroke of `f` (flattened contours), moved by (`dx`, `dy`) whole pixels and clipped to `clip`.
+/// Fill them with the non-zero rule. A width of 0 gives no edges. Fails when the width is negative or above
+/// `limits.MAX_STROKE_WIDTH` pixels, when the outline would have more than `limits.MAX_STROKE_POINTS` points, or when
+/// the edges would pass `limits.MAX_FLATTENED_EDGES`; the caps are checked before each point is stored.
+pub fn outline(f: view path.Flat, st: view Stroke, clip: view geom.Rect, dx: Int, dy: Int) -> Result<edge.EdgeList, String> {
+  if st.width < 0 { return Err("stroke width is negative") }
+  if st.width > limits.MAX_STROKE_WIDTH * geom.FIXED_ONE {
+    return Err("stroke width above {limits.MAX_STROKE_WIDTH} pixels")
+  }
+  var edges = edge.edge_list(clip)
+  if st.width == 0 { return Ok(move edges) }
+  let hw = if st.width / 2 < 1 { 1 } else { st.width / 2 }
+  let limit = math.clamp(st.miter_limit, MIN_MITER, MAX_MITER)
+  let ox = geom.clamp_coord(dx) * geom.FIXED_ONE
+  let oy = geom.clamp_coord(dy) * geom.FIXED_ONE
+  var s = Sink { xs: List<Int>.new(), ys: List<Int>.new(), total: 0, over: false }
+  for k in 0..f.contours() {
+    let from = f.starts.get(k)
+    let to = f.end_of(k)
+    let closed = f.closed.get(k)
+    var ux = List<Int>.new()
+    var uy = List<Int>.new()
+    var us = List<Bool>.new()
+    for i in from..to {
+      let x = f.xs.get(i)
+      let y = f.ys.get(i)
+      if !ux.is_empty() && ux.get(ux.len() - 1) == x && uy.get(uy.len() - 1) == y { continue }
+      ux.push(x)
+      uy.push(y)
+      us.push(f.smooth.get(i))
+    }
+    if closed && ux.len() > 1 && ux.get(0) == ux.get(ux.len() - 1) && uy.get(0) == uy.get(uy.len() - 1) {
+      ux.pop()
+      uy.pop()
+      us.pop()
+    }
+    let m = ux.len()
+    if m == 0 { continue }
+    if m == 1 {
+      if to - from >= 2 || closed {
+        dot(s, ux.get(0), uy.get(0), st.cap, hw)
+        if !emit(s, edges, ox, oy) { return Err("more than {limits.MAX_FLATTENED_EDGES} edges") }
+      }
+      continue
+    }
+    var rx = ux.copy()
+    var ry = uy.copy()
+    var rs = us.copy()
+    rx.reverse()
+    ry.reverse()
+    rs.reverse()
+    side(s, ux, uy, us, closed, st, hw, limit)
+    if closed {
+      if !emit(s, edges, ox, oy) { return Err("more than {limits.MAX_FLATTENED_EDGES} edges") }
+      side(s, rx, ry, rs, true, st, hw, limit)
+    } else {
+      let last = normal(ux.get(m - 2), uy.get(m - 2), ux.get(m - 1), uy.get(m - 1), hw)
+      end_cap(s, ux.get(m - 1), uy.get(m - 1), last, st.cap, hw)
+      side(s, rx, ry, rs, false, st, hw, limit)
+      let first = normal(rx.get(m - 2), ry.get(m - 2), rx.get(m - 1), ry.get(m - 1), hw)
+      end_cap(s, rx.get(m - 1), ry.get(m - 1), first, st.cap, hw)
+    }
+    if s.over { return Err("stroke outline has more than {limits.MAX_STROKE_POINTS} points") }
+    if !emit(s, edges, ox, oy) { return Err("more than {limits.MAX_FLATTENED_EDGES} edges") }
+  }
+  if s.over { return Err("stroke outline has more than {limits.MAX_STROKE_POINTS} points") }
+  return Ok(move edges)
+}

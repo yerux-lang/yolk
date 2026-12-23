@@ -1,9 +1,12 @@
-// The phase 1 performance spike: fill, encode and decode a 1024x768 surface. Run with `yerux run src/main.yx`.
+// The performance spike: fill, encode and decode a 1024x768 surface (phase 1) and draw paths and strokes on it (phase 2).
+// Run with `yerux run src/main.yx`.
 import yolk.canvas
 import yolk.codec_png
 import yolk.color
 import yolk.geom
 import yolk.paint
+import yolk.path
+import yolk.stroke
 import yolk.surface
 import std.time
 
@@ -22,7 +25,61 @@ fn scene(s: surface.Surface) -> surface.Surface {
   return c.into_surface()
 }
 
+fn px(n: Int) -> Int { return n * 256 }
+
+fn paths_bench() {
+  var c = canvas.canvas(surface.surface(1024, 768).unwrap())
+  c.clear(color.rgb(250, 250, 245))
+  var t = time.monotonic_ns()
+  let _ = c.fill_circle(px(512), px(384), px(380), paint.paint(color.rgb(30, 90, 200)))
+  let big_circle = ms(t, time.monotonic_ns())
+  t = time.monotonic_ns()
+  let _ = c.fill_circle(px(512), px(384), px(300), paint.paint(color.rgba(255, 128, 0, 128)))
+  let big_blend = ms(t, time.monotonic_ns())
+  // 1000 small paths: a rounded rectangle, a triangle and a curve, all about 40 pixels
+  t = time.monotonic_ns()
+  for i in 0..1000 {
+    let x = (i % 40) * 25
+    let y = (i / 40) * 30
+    var b = path.builder()
+    b.move_to(px(x), px(y + 20))
+    b.quad_to(px(x + 10), px(y - 4), px(x + 22), px(y + 18))
+    b.line_to(px(x + 12), px(y + 26))
+    b.close()
+    let _ = c.fill_path(b.finish().unwrap(), paint.paint(color.rgb(i % 256, 120, 200 - i % 200)), path.FillRule.NonZero)
+  }
+  let small = ms(t, time.monotonic_ns())
+  var d = canvas.canvas(surface.surface(1024, 768).unwrap())
+  d.clear(color.white())
+  t = time.monotonic_ns()
+  var curve = path.builder()
+  curve.move_to(px(40), px(700))
+  curve.cubic_to(px(200), px(-200), px(400), px(1000), px(600), px(100))
+  curve.cubic_to(px(700), px(-100), px(900), px(900), px(1000), px(60))
+  curve.quad_to(px(1000), px(700), px(500), px(740))
+  let style = stroke.stroke(40).with_join(stroke.Join.Round).with_cap(stroke.Cap.Round)
+  let _ = d.stroke_path(curve.finish().unwrap(), paint.paint(color.rgba(20, 100, 60, 220)), style)
+  let thick = ms(t, time.monotonic_ns())
+  t = time.monotonic_ns()
+  var e = canvas.canvas(surface.surface(1024, 768).unwrap())
+  for i in 0..200 {
+    var b = path.builder()
+    b.move_to(px(10 + i * 4), px(10))
+    b.line_to(px(500 + i * 2), px(380))
+    b.line_to(px(30 + i * 5), px(750))
+    let _ = e.stroke_path(b.finish().unwrap(), paint.paint(color.rgb(0, 0, 0)), stroke.stroke(2))
+  }
+  let thin = ms(t, time.monotonic_ns())
+  print("paths on 1024x768")
+  print("  circle radius 380, opaque       {big_circle} ms")
+  print("  circle radius 300, translucent  {big_blend} ms")
+  print("  1000 small paths (curve + line) {small} ms")
+  print("  thick stroke, 3 curves, w=40    {thick} ms")
+  print("  200 long polylines, w=2         {thin} ms")
+}
+
 fn main() {
+  paths_bench()
   var t = time.monotonic_ns()
   var s = surface.surface(1024, 768).unwrap()
   let alloc_ms = ms(t, time.monotonic_ns())

@@ -14,6 +14,7 @@ const MATRIX_LIMIT: Int = 1073741824
 
 /// A point in 24.8 fixed point (256 units per pixel).
 pub struct Point { x: Int, y: Int }
+derive Clone for Point
 
 /// A pixel rectangle: `left` and `top` inclusive, `right` and `bottom` exclusive. It is empty when
 /// `right <= left` or `bottom <= top`.
@@ -30,7 +31,8 @@ pub fn clamp_coord(v: Int) -> Int {
   return v
 }
 
-fn clamp_fixed(v: Int) -> Int {
+/// `v` limited to plus or minus `FIXED_LIMIT`, the largest 24.8 coordinate.
+pub fn clamp_fixed(v: Int) -> Int {
   if v < 0 - FIXED_LIMIT { return 0 - FIXED_LIMIT }
   if v > FIXED_LIMIT { return FIXED_LIMIT }
   return v
@@ -117,6 +119,18 @@ impl Rect {
   }
 }
 
+/// `n / d` rounded to the nearest integer, halves away from zero, so that `div_round(-n, d) == -div_round(n, d)`.
+/// Returns 0 when `d` is not positive. `n` must stay below 2^62 in magnitude, which every caller in Yolk guarantees
+/// by clamping its inputs first.
+pub fn div_round(n: Int, d: Int) -> Int {
+  if d <= 0 { return 0 }
+  let m = if n < 0 { 0 - n } else { n }
+  let q = m / d
+  let r = m - q * d
+  let up = if 2 * r >= d { q + 1 } else { q }
+  return if n < 0 { 0 - up } else { up }
+}
+
 /// The identity transform.
 pub fn identity() -> Matrix { return Matrix { a: UNIT16, b: 0, c: 0, d: UNIT16, e: 0, f: 0 } }
 
@@ -128,6 +142,134 @@ pub fn translate(x: Int, y: Int) -> Matrix {
 /// A scale by (`sx`, `sy`) in 16.16 fixed point (65536 is 1.0).
 pub fn scale(sx: Int, sy: Int) -> Matrix {
   return Matrix { a: clamp_matrix(sx), b: 0, c: 0, d: clamp_matrix(sy), e: 0, f: 0 }
+}
+
+/// A rotation by `degrees` (16.16 fixed point, 65536 is one degree; any value is reduced modulo 360 degrees). The
+/// sine comes from a table of whole degrees with linear interpolation, so the error is under 3 units of 1/65536;
+/// multiples of 90 degrees are exact. Points turn from +x towards +y, which is clockwise on a screen whose y axis
+/// points down.
+pub fn rotate(degrees: Int) -> Matrix {
+  let turn = 360 * UNIT16
+  var a = degrees % turn
+  if a < 0 { a = a + turn }
+  let c = sine(a + 90 * UNIT16)
+  let s = sine(a)
+  return Matrix { a: c, b: s, c: 0 - s, d: c, e: 0, f: 0 }
+}
+
+/// A skew: x moves by `kx` times y and y moves by `ky` times x (both 16.16 fixed point).
+pub fn skew(kx: Int, ky: Int) -> Matrix {
+  return Matrix { a: UNIT16, b: clamp_matrix(ky), c: clamp_matrix(kx), d: UNIT16, e: 0, f: 0 }
+}
+
+// sine of an angle in 16.16 degrees, as 16.16
+fn sine(degrees: Int) -> Int {
+  var t = List<Int>.new()
+  t.push(0)
+  t.push(1144)
+  t.push(2287)
+  t.push(3430)
+  t.push(4572)
+  t.push(5712)
+  t.push(6850)
+  t.push(7987)
+  t.push(9121)
+  t.push(10252)
+  t.push(11380)
+  t.push(12505)
+  t.push(13626)
+  t.push(14742)
+  t.push(15855)
+  t.push(16962)
+  t.push(18064)
+  t.push(19161)
+  t.push(20252)
+  t.push(21336)
+  t.push(22415)
+  t.push(23486)
+  t.push(24550)
+  t.push(25607)
+  t.push(26656)
+  t.push(27697)
+  t.push(28729)
+  t.push(29753)
+  t.push(30767)
+  t.push(31772)
+  t.push(32768)
+  t.push(33754)
+  t.push(34729)
+  t.push(35693)
+  t.push(36647)
+  t.push(37590)
+  t.push(38521)
+  t.push(39441)
+  t.push(40348)
+  t.push(41243)
+  t.push(42126)
+  t.push(42995)
+  t.push(43852)
+  t.push(44695)
+  t.push(45525)
+  t.push(46341)
+  t.push(47143)
+  t.push(47930)
+  t.push(48703)
+  t.push(49461)
+  t.push(50203)
+  t.push(50931)
+  t.push(51643)
+  t.push(52339)
+  t.push(53020)
+  t.push(53684)
+  t.push(54332)
+  t.push(54963)
+  t.push(55578)
+  t.push(56175)
+  t.push(56756)
+  t.push(57319)
+  t.push(57865)
+  t.push(58393)
+  t.push(58903)
+  t.push(59396)
+  t.push(59870)
+  t.push(60326)
+  t.push(60764)
+  t.push(61183)
+  t.push(61584)
+  t.push(61966)
+  t.push(62328)
+  t.push(62672)
+  t.push(62997)
+  t.push(63303)
+  t.push(63589)
+  t.push(63856)
+  t.push(64104)
+  t.push(64332)
+  t.push(64540)
+  t.push(64729)
+  t.push(64898)
+  t.push(65048)
+  t.push(65177)
+  t.push(65287)
+  t.push(65376)
+  t.push(65446)
+  t.push(65496)
+  t.push(65526)
+  t.push(65536)
+  let turn = 360 * UNIT16
+  var a = degrees % turn
+  if a < 0 { a = a + turn }
+  var sign = 1
+  if a >= 180 * UNIT16 {
+    a = a - 180 * UNIT16
+    sign = 0 - 1
+  }
+  if a > 90 * UNIT16 { a = 180 * UNIT16 - a }
+  let k = a / UNIT16
+  let frac = a % UNIT16
+  var v = t.get(k)
+  if k < 90 { v = v + math.div_floor((t.get(k + 1) - t.get(k)) * frac, UNIT16) }
+  return sign * v
 }
 
 fn clamp_matrix(v: Int) -> Int {
