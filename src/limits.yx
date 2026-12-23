@@ -19,7 +19,7 @@ pub const MAX_STROKE_WIDTH: Int = 1024
 pub const MAX_STROKE_POINTS: Int = 1000000
 /// Deepest nesting of `Canvas.save`.
 pub const MAX_SAVE_DEPTH: Int = 64
-/// Largest number of gradient stops (reserved for phase 3).
+/// Largest number of color stops of one gradient.
 pub const MAX_GRADIENT_STOPS: Int = 64
 /// Largest mask of one glyph, in pixels (reserved for phase 4).
 pub const MAX_GLYPH_PIXELS: Int = 1048576
@@ -37,3 +37,11 @@ pub const MAX_PNG_BYTES: Int = 134217728
 pub const MAX_LINE_WIDTH: Int = 1024
 /// Coordinates handed to the canvas are clamped to plus or minus this many pixels before any arithmetic.
 pub const MAX_COORD: Int = 4194304
+/// Largest total size of the clip masks a canvas keeps at once, in bytes (one byte per pixel of each mask).
+pub const MAX_CLIP_MASK_BYTES: Int = 67108864
+/// Largest scale a shader or image transform may have (matrix terms are limited to 64.0 in either direction).
+pub const MAX_TRANSFORM_TERM: Int = 4194304
+/// Largest radius of a blur, in pixels (the radius of each of its three box passes).
+pub const MAX_BLUR_RADIUS: Int = 128
+/// Largest pixel count of the buffer a blur or a shadow works on, margins included.
+pub const MAX_BLUR_PIXELS: Int = 4194304

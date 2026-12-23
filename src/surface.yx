@@ -196,4 +196,59 @@ impl Surface {
       }
     }
   }
+
+  /// Blend one premultiplied source pixel into the pixel at (`x`, `y`) with `mode` and a coverage of `cover` out of
+  /// 255, exactly as `blend_cover` does for a one-pixel area. Nothing happens outside the surface or at coverage 0.
+  /// The source is clamped to a valid premultiplied color first.
+  fn blend_pixel(mut self, x: Int, y: Int, src: view color.Color, mode: blend.BlendMode, cover: Int) {
+    if x < 0 || y < 0 || x >= self.width || y >= self.height { return }
+    let cv = if cover < 0 { 0 } else if cover > 255 { 255 } else { cover }
+    if cv == 0 { return }
+    let sa0 = if src.a < 0 { 0 } else if src.a > 255 { 255 } else { src.a }
+    var sa = sa0
+    var sr = if src.r < 0 { 0 } else if src.r > sa0 { sa0 } else { src.r }
+    var sg = if src.g < 0 { 0 } else if src.g > sa0 { sa0 } else { src.g }
+    var sb = if src.b < 0 { 0 } else if src.b > sa0 { sa0 } else { src.b }
+    var over = false
+    match mode {
+      SrcOver => { over = true }
+      _ => { }
+    }
+    let o = (y * self.width + x) * 4
+    if over {
+      if cv < 255 {
+        sr = color.div255(sr * cv)
+        sg = color.div255(sg * cv)
+        sb = color.div255(sb * cv)
+        sa = color.div255(sa * cv)
+      }
+      if sa == 0 { return }
+      if sa == 255 {
+        self.pixels.set(o, sr.to_uint8())
+        self.pixels.set(o + 1, sg.to_uint8())
+        self.pixels.set(o + 2, sb.to_uint8())
+        self.pixels.set(o + 3, 255u8)
+        return
+      }
+    }
+    let dr = self.pixels.at(o).to_int()
+    let dg = self.pixels.at(o + 1).to_int()
+    let db = self.pixels.at(o + 2).to_int()
+    let da = self.pixels.at(o + 3).to_int()
+    var nr = blend.blend_channel(mode, sr, sa, dr)
+    var ng = blend.blend_channel(mode, sg, sa, dg)
+    var nb = blend.blend_channel(mode, sb, sa, db)
+    var na = blend.blend_channel(mode, sa, sa, da)
+    if !over && cv < 255 {
+      let keep = 255 - cv
+      nr = color.div255(nr * cv + dr * keep)
+      ng = color.div255(ng * cv + dg * keep)
+      nb = color.div255(nb * cv + db * keep)
+      na = color.div255(na * cv + da * keep)
+    }
+    self.pixels.set(o, nr.to_uint8())
+    self.pixels.set(o + 1, ng.to_uint8())
+    self.pixels.set(o + 2, nb.to_uint8())
+    self.pixels.set(o + 3, na.to_uint8())
+  }
 }

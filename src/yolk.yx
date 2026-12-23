@@ -20,10 +20,15 @@ import color
 import diff
 import edge
 import geom
+import gradient
+import image
 import limits
+import mask
 import paint
 import path
 import scan
+import shadow
+import span
 import stroke
 import surface
 
@@ -50,6 +55,18 @@ pub type Path = path.Path
 pub type FillRule = path.FillRule
 /// The width, joins and caps of a stroke.
 pub type Stroke = stroke.Stroke
+/// A gradient that gives every pixel of a fill its own color.
+pub type Shader = gradient.Shader
+/// One color of a gradient, at a position along it.
+pub type Stop = gradient.Stop
+/// What a gradient does beyond its ends: clamp, repeat or mirror.
+pub type Extend = gradient.Extend
+/// How an image is drawn: sampling, opacity and blend mode.
+pub type ImagePaint = image.ImagePaint
+/// How a source pixel is picked when an image is scaled or transformed.
+pub type Sampling = image.Sampling
+/// An affine transform in fixed point.
+pub type Matrix = geom.Matrix
 
 /// A transparent surface; see `surface.surface` for the limits that make it fail.
 pub fn new_surface(width: Int, height: Int) -> Result<Surface, String> { return surface.surface(width, height) }
@@ -95,3 +112,25 @@ pub fn load_png(path: view String) -> Result<Surface, String> { return codec_png
 
 /// Compare two surfaces channel by channel; see `diff.diff`.
 pub fn diff(a: view Surface, b: view Surface, tolerance: Int) -> DiffReport { return diff.diff(a, b, tolerance) }
+
+/// A gradient stop at `offset` (16.16 fixed point, 65536 is the end) of color `c`; see `gradient.stop`.
+pub fn stop(offset: Int, c: Color) -> Stop { return gradient.stop(offset, c) }
+
+/// A linear gradient between two points (24.8 fixed point); see `gradient.linear`.
+pub fn linear_gradient(x0: Int, y0: Int, x1: Int, y1: Int, stops: view [Stop], extend: Extend) -> Result<Shader, String> {
+  return gradient.linear(x0, y0, x1, y1, stops, extend)
+}
+
+/// A radial gradient around a centre (24.8 fixed point); see `gradient.radial`.
+pub fn radial_gradient(cx: Int, cy: Int, radius: Int, stops: view [Stop], extend: Extend) -> Result<Shader, String> {
+  return gradient.radial(cx, cy, radius, stops, extend)
+}
+
+/// A paint whose colors come from the shader; see `paint.shaded`.
+pub fn shaded(s: view Shader) -> Paint { return paint.shaded(s) }
+
+/// Nearest sampling, full opacity, source-over; see `image.image_paint`.
+pub fn image_paint() -> ImagePaint { return image.image_paint() }
+
+/// Blur every channel of a surface; see `shadow.blur`.
+pub fn blur(s: view Surface, radius: Int) -> Result<Surface, String> { return shadow.blur(s, radius) }

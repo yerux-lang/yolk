@@ -1,0 +1,99 @@
+// shadow: a blur and the drop shadow built on it. The blur is the usual three passes of a box filter in each direction
+// (rows, then columns), which approaches a Gaussian closely and costs the same for every radius: each pass keeps a
+// running sum, so a pixel needs one addition and one subtraction. Everything is integer arithmetic. The radius is
+// capped by `limits.MAX_BLUR_RADIUS` and the number of pixels by `limits.MAX_BLUR_PIXELS`, both checked before any
+// buffer is reserved.
+//
+// One pass of radius `r` averages the `2r + 1` pixels centred on each pixel, with pixels beyond the edge counting as
+// zero; three of them spread a point to a standard deviation of about `r` pixels (the variance of one pass is
+// `r * (r + 1) / 3`). Wherever a shadow is made, the buffer is padded by `3r` pixels so nothing is cut off.
+import edge
+import geom
+import limits
+import path
+import scan
+import surface
+
+/// A blurred coverage plane: `data` holds one byte per pixel of `area`, rows from the top, in the coordinates of the
+/// shape that made it.
+pub struct Plane { area: geom.Rect, data: List<UInt8> }
+
+// one pass of a box filter of radius `r` along rows (`across`) or columns
+fn box_pass(src: view [UInt8], w: Int, h: Int, r: Int, across: Bool) -> List<UInt8> {
+  var out = List<UInt8>.new()
+  for _ in 0..w * h { out.push(0u8) }
+  let lines = if across { h } else { w }
+  let n = if across { w } else { h }
+  let step = if across { 1 } else { w }
+  let size = 2 * r + 1
+  let half = size / 2
+  for line in 0..lines {
+    let base = if across { line * w } else { line }
+    var sum = 0
+    let first = if r < n - 1 { r } else { n - 1 }
+    for k in 0..first + 1 { sum = sum + src.at(base + k * step).to_int() }
+    for i in 0..n {
+      out.set(base + i * step, ((sum + half) / size).to_uint8())
+      let add = i + r + 1
+      if add < n { sum = sum + src.at(base + add * step).to_int() }
+      let drop = i - r
+      if drop >= 0 { sum = sum - src.at(base + drop * step).to_int() }
+    }
+  }
+  return out
+}
+
+/// Blur a plane of `w` by `h` bytes: three box passes of radius `radius` along the rows and then three along the
+/// columns. Bytes beyond the edge count as zero. Fails when the radius is negative or above `limits.MAX_BLUR_RADIUS`,
+/// when a side is below 1, when `w * h` is above `limits.MAX_BLUR_PIXELS`, or when `plane` is not `w * h` bytes long.
+pub fn blur_plane(plane: view [UInt8], w: Int, h: Int, radius: Int) -> Result<List<UInt8>, String> {
+  if radius < 0 || radius > limits.MAX_BLUR_RADIUS { return Err("blur radius outside 0..={limits.MAX_BLUR_RADIUS}") }
+  if w < 1 || h < 1 { return Err("blur of an empty plane") }
+  if w > limits.MAX_BLUR_PIXELS || h > limits.MAX_BLUR_PIXELS || w * h > limits.MAX_BLUR_PIXELS {
+    return Err("blur of more than {limits.MAX_BLUR_PIXELS} pixels")
+  }
+  if plane.len() != w * h { return Err("plane of {plane.len()} bytes is not {w} by {h}") }
+  var cur = List<UInt8>.new()
+  for i in 0..plane.len() { cur.push(plane.at(i)) }
+  if radius == 0 { return Ok(move cur) }
+  for _ in 0..3 { cur = box_pass(cur, w, h, radius, true) }
+  for _ in 0..3 { cur = box_pass(cur, w, h, radius, false) }
+  return Ok(move cur)
+}
+
+/// Blur every channel of a surface (premultiplied, so the result stays a valid surface) with `blur_plane`. The
+/// result has the size of the input; light that would leave the edges is lost.
+pub fn blur(s: view surface.Surface, radius: Int) -> Result<surface.Surface, String> {
+  if s.width * s.height > limits.MAX_BLUR_PIXELS { return Err("blur of more than {limits.MAX_BLUR_PIXELS} pixels") }
+  var out = surface.surface(s.width, s.height)?
+  let n = s.width * s.height
+  for k in 0..4 {
+    var plane = List<UInt8>.new()
+    for i in 0..n { plane.push(s.pixels.at(i * 4 + k)) }
+    let done = blur_plane(plane, s.width, s.height, radius)?
+    for i in 0..n { out.pixels.set(i * 4 + k, done.at(i)) }
+  }
+  return Ok(move out)
+}
+
+/// The blurred coverage of `shape` (24.8 fixed point; filled with `rule`): the shape is scanned into a plane the size
+/// of its bounds, padded by `3 * radius` pixels on every side and blurred. The `area` of the result is in the
+/// coordinates of the shape. Fails like `blur_plane`, and for a malformed path or too many edges; a shape with no
+/// area gives an empty plane.
+pub fn shadow_plane(shape: view path.Path, rule: path.FillRule, radius: Int) -> Result<Plane, String> {
+  if radius < 0 || radius > limits.MAX_BLUR_RADIUS { return Err("blur radius outside 0..={limits.MAX_BLUR_RADIUS}") }
+  let flat = path.flatten(shape, path.DEFAULT_TOLERANCE)?
+  let b = shape.bounds()
+  if b.is_empty() { return Ok(Plane { area: b, data: List<UInt8>.new() }) }
+  let pad = 3 * radius
+  let w = (b.right - b.left) + 2 * pad
+  let h = (b.bottom - b.top) + 2 * pad
+  if w > limits.MAX_BLUR_PIXELS || h > limits.MAX_BLUR_PIXELS || w * h > limits.MAX_BLUR_PIXELS {
+    return Err("shadow of more than {limits.MAX_BLUR_PIXELS} pixels")
+  }
+  let area = geom.Rect { left: b.left - pad, top: b.top - pad, right: b.right + pad, bottom: b.bottom + pad }
+  let edges = edge.from_flat(flat, area, 0, 0)?
+  let cover = scan.coverage_of(edges, area, rule)
+  let data = blur_plane(cover, w, h, radius)?
+  return Ok(Plane { area: area, data: move data })
+}

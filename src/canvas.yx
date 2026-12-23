@@ -5,14 +5,18 @@ import blend
 import color
 import edge
 import geom
+import image
 import limits
+import mask
 import paint
 import path
 import scan
+import shadow
+import span
 import stroke
 import surface
 
-struct State { clip: geom.Rect, tx: Int, ty: Int }
+struct State { clip: geom.Rect, tx: Int, ty: Int, mask_len: Int, mask_floor: Int }
 
 /// A drawing context over one surface. Build it with `canvas`; take the surface back with `into_surface`.
 pub struct Canvas {
@@ -21,6 +25,8 @@ pub struct Canvas {
   tx: Int,
   ty: Int,
   saved: List<State>,
+  masks: List<mask.Mask>,
+  mask_floor: Int,
 }
 
 /// A canvas that draws into `target`, with the clip covering the whole surface and no translation. The canvas
@@ -29,7 +35,7 @@ pub fn canvas(target: surface.Surface) -> Canvas {
   let bounds = target.bounds()
   var holder = List<surface.Surface>.new()
   holder.push(move target)
-  return Canvas { target: move holder, clip: bounds, tx: 0, ty: 0, saved: List<State>.new() }
+  return Canvas { target: move holder, clip: bounds, tx: 0, ty: 0, saved: List<State>.new(), masks: List<mask.Mask>.new(), mask_floor: 0 }
 }
 
 impl Canvas {
@@ -48,22 +54,25 @@ impl Canvas {
   /// The pixel at (`x`, `y`) of the surface (device coordinates, straight alpha), or None outside.
   fn pixel(view self, x: Int, y: Int) -> Option<color.Color> { return self.target.at(0).pixel(x, y) }
 
-  /// Save the clip and the translation. Fails when the stack already holds `limits.MAX_SAVE_DEPTH` states.
+  /// Save the clip (rectangle and masks) and the translation. Fails when the stack already holds `limits.MAX_SAVE_DEPTH` states.
   fn save(mut self) -> Result<Int, String> {
     if self.saved.len() >= limits.MAX_SAVE_DEPTH {
       return Err("save depth above {limits.MAX_SAVE_DEPTH}")
     }
-    self.saved.push(State { clip: self.clip, tx: self.tx, ty: self.ty })
+    self.saved.push(State { clip: self.clip, tx: self.tx, ty: self.ty, mask_len: self.masks.len(), mask_floor: self.mask_floor })
+    self.mask_floor = self.masks.len()
     return Ok(self.saved.len())
   }
 
-  /// Restore the last saved clip and translation. Returns false (and changes nothing) when nothing is saved.
+  /// Restore the last saved clip (rectangle and masks) and translation. Returns false (and changes nothing) when nothing is saved.
   fn restore(mut self) -> Bool {
     if self.saved.is_empty() { return false }
     let s = self.saved.pop()
     self.clip = s.clip
     self.tx = s.tx
     self.ty = s.ty
+    self.masks.truncate(s.mask_len)
+    self.mask_floor = s.mask_floor
     return true
   }
 
@@ -85,18 +94,96 @@ impl Canvas {
   /// The clip in device coordinates (an empty rectangle when nothing can be drawn).
   fn clip_bounds(view self) -> geom.Rect { return self.clip }
 
+  /// How many bytes the clip masks of this canvas hold right now (never above `limits.MAX_CLIP_MASK_BYTES`).
+  fn mask_memory(view self) -> Int {
+    var total = 0
+    for i in 0..self.masks.len() { total = total + self.masks.at(i).bytes() }
+    return total
+  }
+
+  /// Narrow the clip to the inside of `shape` (current coordinates, 24.8 fixed point), anti-aliased: pixels on the
+  /// edge keep a fraction of what is drawn on them. The clip rectangle shrinks to the bounds of the shape and a
+  /// coverage mask (one byte per pixel of that rectangle) is multiplied into every later drawing call; clips
+  /// intersect, so a pixel is drawn only where every clip since the last `restore` covers it. A new clip made after
+  /// the last `save` replaces the previous mask of the same level instead of stacking, so a loop of clips costs one
+  /// mask. Returns the number of edges scanned, or an error (and changes nothing) for a malformed path, a path that
+  /// flattens to more than `limits.MAX_FLATTENED_EDGES` segments, or masks that would hold more than
+  /// `limits.MAX_CLIP_MASK_BYTES` bytes together.
+  fn clip_path(mut self, shape: view path.Path, rule: path.FillRule) -> Result<Int, String> {
+    let flat = path.flatten(shape, path.DEFAULT_TOLERANCE)?
+    let area = self.clip.intersect(shape.bounds().offset(self.tx, self.ty))
+    if area.is_empty() {
+      self.clip = area
+      return Ok(0)
+    }
+    let replace = self.masks.len() > self.mask_floor
+    let bytes = (area.right - area.left) * (area.bottom - area.top)
+    let held = self.mask_memory() - (if replace { self.masks.at(self.masks.len() - 1).bytes() } else { 0 })
+    if bytes > limits.MAX_CLIP_MASK_BYTES || held + bytes > limits.MAX_CLIP_MASK_BYTES {
+      return Err("clip masks would hold more than {limits.MAX_CLIP_MASK_BYTES} bytes")
+    }
+    let edges = edge.from_flat(flat, area, self.tx, self.ty)?
+    var cover = scan.coverage_of(edges, area, rule)
+    let width = area.right - area.left
+    if span.masked(self.masks) {
+      let prev = self.masks.at(self.masks.len() - 1)
+      let pw = prev.area.right - prev.area.left
+      for y in area.top..area.bottom {
+        let ci = (y - area.top) * width - area.left
+        let pi = (y - prev.area.top) * pw - prev.area.left
+        for x in area.left..area.right {
+          let v = cover.at(ci + x).to_int()
+          if v > 0 { cover.set(ci + x, color.div255(v * prev.data.at(pi + x).to_int()).to_uint8()) }
+        }
+      }
+    }
+    var all = true
+    for i in 0..cover.len() {
+      if cover.at(i).to_int() != 255 {
+        all = false
+        break
+      }
+    }
+    if replace { let _ = self.masks.pop() }
+    if all {
+      self.masks.push(mask.full_mask(area))
+    } else {
+      self.masks.push(mask.Mask {
+        area: geom.Rect { left: area.left, top: area.top, right: area.right, bottom: area.bottom },
+        data: move cover,
+        full: false,
+      })
+    }
+    self.clip = area
+    return Ok(edges.len())
+  }
+
   /// Fill the clip with `c` (straight alpha), replacing what was there.
   fn clear(mut self, c: view color.Color) {
-    let p = color.premultiply(c)
-    self.target.at(0).blend_rect(self.clip, p, blend.BlendMode.Src)
+    let area = geom.Rect { left: self.clip.left, top: self.clip.top, right: self.clip.right, bottom: self.clip.bottom }
+    self.paint_area(area, paint.paint(color.rgba(c.r, c.g, c.b, c.a)).with_blend(blend.BlendMode.Src))
   }
 
   /// Fill the rectangle `r` (current coordinates) with the paint, clipped to the clip.
   fn draw_rect(mut self, r: view geom.Rect, p: view paint.Paint) {
     let area = r.offset(self.tx, self.ty).intersect(self.clip)
     if area.is_empty() { return }
-    let src = color.premultiply(p.color)
-    self.target.at(0).blend_rect(area, src, p.blend)
+    self.paint_area(area, p)
+  }
+
+  /// Paint every pixel of `area` (device coordinates, inside the clip) with `p`: whole-rectangle blends when nothing
+  /// varies from pixel to pixel, row spans otherwise. `draw_rect` and `clear` are this with the rectangle clipped.
+  fn paint_area(mut self, area: view geom.Rect, p: view paint.Paint) {
+    if !p.has_shader() && !span.masked(self.masks) {
+      self.target.at(0).blend_rect(area, color.premultiply(p.color), p.blend)
+      return
+    }
+    var scratch = List<UInt8>.new()
+    var t = self.target.pop()
+    for y in area.top..area.bottom {
+      span.blend_span(t, y, area.left, area.right, p, self.tx, self.ty, self.masks, 255, scratch)
+    }
+    self.target.push(move t)
   }
 
   /// Draw the line from (`x0`, `y0`) to (`x1`, `y1`), both ends included. The pixels come from the integer line
@@ -163,13 +250,14 @@ impl Canvas {
         y = y + sy
       }
     }
-    let src = color.premultiply(p.color)
+    var scratch = List<UInt8>.new()
+    var t = self.target.pop()
     for k in 0..rows {
       if lo.at(k) < hi.at(k) {
-        let span = geom.Rect { left: lo.at(k), top: area.top + k, right: hi.at(k), bottom: area.top + k + 1 }
-        self.target.at(0).blend_rect(span, src, p.blend)
+        span.blend_span(t, area.top + k, lo.at(k), hi.at(k), p, self.tx, self.ty, self.masks, 255, scratch)
       }
     }
+    self.target.push(move t)
   }
   /// Fill the path (current coordinates, 24.8 fixed point) with the paint's color and blend mode, anti-aliased, using
   /// `rule` to decide what is inside; open subpaths are closed. Only the clip rectangle and the integer translation
@@ -180,8 +268,9 @@ impl Canvas {
     let flat = path.flatten(shape, path.DEFAULT_TOLERANCE)?
     let edges = edge.from_flat(flat, self.clip, self.tx, self.ty)?
     if self.clip.is_empty() { return Ok(0) }
-    let src = color.premultiply(p.color)
-    scan.fill(self.target.at(0), edges, self.clip, src, p.blend, rule)
+    var t = self.target.pop()
+    scan.fill(t, edges, self.clip, p, self.tx, self.ty, self.masks, rule)
+    self.target.push(move t)
     return Ok(edges.len())
   }
 
@@ -193,8 +282,9 @@ impl Canvas {
     let flat = path.flatten(shape, path.DEFAULT_TOLERANCE)?
     let edges = stroke.outline(flat, style, self.clip, self.tx, self.ty)?
     if self.clip.is_empty() { return Ok(0) }
-    let src = color.premultiply(p.color)
-    scan.fill(self.target.at(0), edges, self.clip, src, p.blend, path.FillRule.NonZero)
+    var t = self.target.pop()
+    scan.fill(t, edges, self.clip, p, self.tx, self.ty, self.masks, path.FillRule.NonZero)
+    self.target.push(move t)
     return Ok(edges.len())
   }
 
@@ -211,5 +301,104 @@ impl Canvas {
   /// Fill the pixel rectangle `r` with rounded corners of radii `rx` and `ry` pixels (each limited to half a side).
   fn fill_round_rect(mut self, r: view geom.Rect, rx: Int, ry: Int, p: view paint.Paint) -> Result<Int, String> {
     return self.fill_path(path.round_rect_path(r, rx, ry), p, path.FillRule.NonZero)
+  }
+
+  /// Draw the whole of `img` with its top-left corner at (`x`, `y`) (current coordinates), one texel per pixel. The
+  /// opacity, blend mode and sampling are those of `ip`; the clip rectangle and masks apply. Sampling makes no
+  /// difference at this scale: the result is a copy.
+  fn draw_image(mut self, img: view surface.Surface, x: Int, y: Int, ip: view image.ImagePaint) {
+    let w = img.width
+    let h = img.height
+    self.draw_image_rect(img, geom.rect_xywh(x, y, w, h), ip)
+  }
+
+  /// Draw the whole of `img` stretched over the pixel rectangle `dst` (current coordinates), one destination pixel
+  /// per sample of the centre of that pixel, so the image fills `dst` exactly.
+  fn draw_image_rect(mut self, img: view surface.Surface, dst: view geom.Rect, ip: view image.ImagePaint) {
+    self.draw_image_part(img, img.bounds(), dst, ip)
+  }
+
+  /// Draw the texels `src` of `img` (clipped to the image) stretched over the pixel rectangle `dst` (current
+  /// coordinates). Nothing is drawn when either rectangle is empty. Bilinear sampling stays inside `src`.
+  fn draw_image_part(mut self, img: view surface.Surface, src: view geom.Rect, dst: view geom.Rect, ip: view image.ImagePaint) {
+    let s = src.intersect(img.bounds())
+    let d = dst.offset(self.tx, self.ty)
+    if s.is_empty() || d.is_empty() { return }
+    let region = d.intersect(self.clip)
+    if region.is_empty() { return }
+    let m = image.stretch(s, d)
+    var t = self.target.pop()
+    image.blit(t, region, self.masks, img, ip, m)
+    self.target.push(move t)
+  }
+
+  /// Draw `img` transformed by `m`: the image pixel (`u`, `v`), in 24.8 fixed point, lands where `m.apply` sends
+  /// it, plus the canvas translation. The destination pixels are those whose centre falls inside the transformed
+  /// image; edges are not anti-aliased. Returns the number of pixels of the area that was visited, or an error (and
+  /// draws nothing) when the transform has a term above `limits.MAX_TRANSFORM_TERM`, cannot be inverted, shrinks
+  /// the image more than 256 times, or sends it beyond the coordinate range.
+  fn draw_image_matrix(mut self, img: view surface.Surface, m: view geom.Matrix, ip: view image.ImagePaint) -> Result<Int, String> {
+    let w = img.width * 256
+    let h = img.height * 256
+    let c0 = m.apply(geom.Point { x: 0, y: 0 })
+    let c1 = m.apply(geom.Point { x: w, y: 0 })
+    let c2 = m.apply(geom.Point { x: 0, y: h })
+    let c3 = m.apply(geom.Point { x: w, y: h })
+    let lim = geom.FIXED_LIMIT - 256
+    var all = List<geom.Point>.new()
+    all.push(c0)
+    all.push(c1)
+    all.push(c2)
+    all.push(c3)
+    var lo_x = c0.x
+    var hi_x = c0.x
+    var lo_y = c0.y
+    var hi_y = c0.y
+    for i in 0..4 {
+      let p = all.at(i)
+      if p.x < 0 - lim || p.x > lim || p.y < 0 - lim || p.y > lim { return Err("image transform sends the image beyond the coordinate range") }
+      if p.x < lo_x { lo_x = p.x }
+      if p.x > hi_x { hi_x = p.x }
+      if p.y < lo_y { lo_y = p.y }
+      if p.y > hi_y { hi_y = p.y }
+    }
+    let bbox = geom.rect(geom.fixed_floor(lo_x), geom.fixed_floor(lo_y), geom.fixed_ceil(hi_x), geom.fixed_ceil(hi_y)).offset(self.tx, self.ty)
+    let region = bbox.intersect(self.clip)
+    let map = image.inverse(m, self.tx, self.ty, img.width, img.height, region.left, region.top)?
+    if region.is_empty() { return Ok(0) }
+    var t = self.target.pop()
+    image.blit(t, region, self.masks, img, ip, map)
+    self.target.push(move t)
+    return Ok((region.right - region.left) * (region.bottom - region.top))
+  }
+
+  /// Draw a soft shadow of `shape` (current coordinates, 24.8 fixed point, filled with `rule`): the shape moved by
+  /// (`dx`, `dy`) whole pixels, blurred with radius `radius` (see `shadow.blur_plane`) and tinted with `c`, blended
+  /// source-over under the clip rectangle and masks. Draw the shape itself afterwards. Returns the number of pixels
+  /// of the blurred area, or an error (and draws nothing) for a bad radius, a malformed path, too many edges or a
+  /// shadow of more than `limits.MAX_BLUR_PIXELS` pixels.
+  fn draw_shadow(mut self, shape: view path.Path, rule: path.FillRule, dx: Int, dy: Int, radius: Int, c: view color.Color) -> Result<Int, String> {
+    let plane = shadow.shadow_plane(shape, rule, radius)?
+    if plane.area.is_empty() { return Ok(0) }
+    let place = plane.area.offset(self.tx + geom.clamp_coord(dx), self.ty + geom.clamp_coord(dy))
+    let region = place.intersect(self.clip)
+    let width = plane.area.right - plane.area.left
+    let src = color.premultiply(c)
+    let masked = span.masked(self.masks)
+    var t = self.target.pop()
+    for y in region.top..region.bottom {
+      for x in region.left..region.right {
+        var cv = plane.data.at((y - place.top) * width + (x - place.left)).to_int()
+        if cv > 0 && masked { cv = color.div255(cv * self.masks.at(self.masks.len() - 1).cover(x, y)) }
+        if cv > 0 { t.blend_pixel(x, y, src, blend.BlendMode.SrcOver, cv) }
+      }
+    }
+    self.target.push(move t)
+    return Ok(width * (plane.area.bottom - plane.area.top))
+  }
+
+  /// Draw the soft shadow of the pixel rectangle `r`; see `draw_shadow`.
+  fn draw_shadow_rect(mut self, r: view geom.Rect, dx: Int, dy: Int, radius: Int, c: view color.Color) -> Result<Int, String> {
+    return self.draw_shadow(path.rect_path(r), path.FillRule.NonZero, dx, dy, radius, c)
   }
 }

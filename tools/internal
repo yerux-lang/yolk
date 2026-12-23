@@ -1,1 +1,8 @@
 ^zlib: BitWriter\.
+^span:
+^mask:
+^image: (fn (blit|stretch|inverse)|struct Map|const (UNIT24|MAX_INVERSE_TERM))
+^scan: fn coverage_of
+^canvas: Canvas\.fn paint_area
+^shadow: (fn shadow_plane|struct Plane)
+^gradient: (Shader\.fn fill_span|Kind|enum Kind)

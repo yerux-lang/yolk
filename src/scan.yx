@@ -14,7 +14,10 @@ import blend
 import color
 import edge
 import geom
+import mask
+import paint
 import path
+import span
 import surface
 import std.math as math
 
@@ -122,21 +125,56 @@ fn x_at(edges: view edge.EdgeList, e: Int, y: Int) -> Int {
   return x0 + geom.div_round((edges.x1.get(e) - x0) * (y - y0), edges.y1.get(e) - y0)
 }
 
-/// Fill `edges` into `target` inside `area` (clipped to the surface) with the premultiplied color `src` and blend
-/// mode `mode`. Each pixel is blended once with its coverage (see `Surface.blend_cover`); pixels the shape covers
-/// completely take the exact path of `Surface.blend_rect`. Memory is one list entry per edge, per row of the area
-/// and per column of the area, all bounded by the caps of `limits.yx`.
+/// Fill `edges` into `target` inside `area` (clipped to the surface) with the paint's color or shader and its blend
+/// mode, scaled by the last of the clip `masks` when it is not full. `ox` and `oy` are the canvas translation. Each
+/// pixel is blended once with its coverage (see `Surface.blend_cover`); pixels the shape covers completely take the
+/// exact path of `Surface.blend_rect`. Memory is one list entry per edge, per row of the area and per column of the
+/// area, all bounded by the caps of `limits.yx`.
 pub fn fill(
   target: mut surface.Surface,
   edges: view edge.EdgeList,
   area: view geom.Rect,
-  src: view color.Color,
-  mode: blend.BlendMode,
+  p: view paint.Paint,
+  ox: Int,
+  oy: Int,
+  masks: view List<mask.Mask>,
   rule: path.FillRule,
 ) {
   let a = area.intersect(target.bounds())
+  var none = List<UInt8>.new()
+  sweep(target, none, false, edges, a, p, ox, oy, masks, rule)
+}
+
+/// The coverage of `edges` inside `area`, as one byte per pixel (rows from the top, `area.width()` bytes each, 255
+/// for a pixel the shape covers completely). The caller bounds `area` before calling: the buffer has one byte per
+/// pixel of it.
+pub fn coverage_of(edges: view edge.EdgeList, area: view geom.Rect, rule: path.FillRule) -> List<UInt8> {
+  var out = List<UInt8>.new()
+  if area.is_empty() { return out }
+  for _ in 0..(area.right - area.left) * (area.bottom - area.top) { out.push(0u8) }
+  var dummy = surface.surface(1, 1).unwrap()
+  let plain = paint.paint(color.transparent())
+  var no_masks = List<mask.Mask>.new()
+  sweep(dummy, out, true, edges, area, plain, 0, 0, no_masks, rule)
+  return out
+}
+
+// the sweep both fills use: with `to_mask` the coverage of each pixel is stored in `out`, otherwise it is blended
+fn sweep(
+  target: mut surface.Surface,
+  out: mut List<UInt8>,
+  to_mask: Bool,
+  edges: view edge.EdgeList,
+  a: view geom.Rect,
+  p: view paint.Paint,
+  ox: Int,
+  oy: Int,
+  masks: view List<mask.Mask>,
+  rule: path.FillRule,
+) {
   let n = edges.len()
   if a.is_empty() || n == 0 { return }
+  var scratch = List<UInt8>.new()
   let rows = a.bottom - a.top
   let w = a.right - a.left
   var head = List<Int>.new()
@@ -193,29 +231,38 @@ pub fn fill(
       let c = coverage(sum, rule)
       if c != level {
         if level > 0 {
-          surface_span(target, a, r, start, x, src, mode, level)
+          emit(target, out, to_mask, a, r, start, x, p, ox, oy, masks, level, scratch)
         }
         start = x
         level = c
       }
     }
-    if level > 0 { surface_span(target, a, r, start, w, src, mode, level) }
+    if level > 0 { emit(target, out, to_mask, a, r, start, w, p, ox, oy, masks, level, scratch) }
     for x in row.lo..row.hi + 1 { row.acc.set(x, 0) }
     row.lo = w + 2
     row.hi = 0 - 1
   }
 }
 
-fn surface_span(
+fn emit(
   target: mut surface.Surface,
+  out: mut List<UInt8>,
+  to_mask: Bool,
   a: view geom.Rect,
   r: Int,
   from: Int,
   to: Int,
-  src: view color.Color,
-  mode: blend.BlendMode,
+  p: view paint.Paint,
+  ox: Int,
+  oy: Int,
+  masks: view List<mask.Mask>,
   level: Int,
+  scratch: mut List<UInt8>,
 ) {
-  let span = geom.Rect { left: a.left + from, top: a.top + r, right: a.left + to, bottom: a.top + r + 1 }
-  target.blend_cover(span, src, mode, level)
+  if to_mask {
+    let w = a.right - a.left
+    for x in from..to { out.set(r * w + x, level.to_uint8()) }
+    return
+  }
+  span.blend_span(target, a.top + r, a.left + from, a.left + to, p, ox, oy, masks, level, scratch)
 }

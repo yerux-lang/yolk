@@ -1,26 +1,50 @@
 // paint: how a drawing call colors the pixels it touches.
 import blend
 import color
+import gradient
 import limits
 
-/// The color, blend mode and line thickness of a drawing call. `color` is straight alpha.
-pub struct Paint { color: color.Color, blend: blend.BlendMode, width: Int }
+/// The color, blend mode, line thickness and optional shader of a drawing call. `color` is straight alpha. When a
+/// shader is set it gives the color of every pixel and `color` is ignored; `blend` still decides how that color
+/// combines with what is already there.
+pub struct Paint { color: color.Color, blend: blend.BlendMode, width: Int, shader: List<gradient.Shader> }
+
+fn one(s: view gradient.Shader) -> List<gradient.Shader> {
+  var l = List<gradient.Shader>.new()
+  l.push(s.clone())
+  return l
+}
 
 /// A paint of `c` that blends source-over and strokes lines one pixel wide.
 pub fn paint(c: color.Color) -> Paint {
-  return Paint { color: c, blend: blend.BlendMode.SrcOver, width: 1 }
+  return Paint { color: c, blend: blend.BlendMode.SrcOver, width: 1, shader: List<gradient.Shader>.new() }
+}
+
+/// A paint whose color comes from `s` at every pixel, source-over, one pixel wide.
+pub fn shaded(s: view gradient.Shader) -> Paint {
+  return Paint { color: color.black(), blend: blend.BlendMode.SrcOver, width: 1, shader: one(s) }
 }
 
 impl Paint {
   /// The same paint with another blend mode.
   fn with_blend(view self, mode: blend.BlendMode) -> Paint {
-    return Paint { color: self.color, blend: mode, width: self.width }
+    return Paint { color: self.color, blend: mode, width: self.width, shader: self.shader.clone() }
   }
   /// The same paint with another line width; the width is clamped to 1..=`limits.MAX_LINE_WIDTH`.
   fn with_width(view self, width: Int) -> Paint {
     var w = width
     if w < 1 { w = 1 }
     if w > limits.MAX_LINE_WIDTH { w = limits.MAX_LINE_WIDTH }
-    return Paint { color: self.color, blend: self.blend, width: w }
+    return Paint { color: self.color, blend: self.blend, width: w, shader: self.shader.clone() }
   }
+  /// The same paint with its color taken from `s` instead of `color`.
+  fn with_shader(view self, s: view gradient.Shader) -> Paint {
+    return Paint { color: self.color, blend: self.blend, width: self.width, shader: one(s) }
+  }
+  /// The same paint with a plain color again.
+  fn without_shader(view self) -> Paint {
+    return Paint { color: self.color, blend: self.blend, width: self.width, shader: List<gradient.Shader>.new() }
+  }
+  /// True when a shader gives the color.
+  fn has_shader(view self) -> Bool { return !self.shader.is_empty() }
 }

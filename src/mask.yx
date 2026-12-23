@@ -1,0 +1,24 @@
+// mask: the coverage mask a clip by path leaves behind. A mask is one byte per pixel (0 outside, 255 inside, in
+// between along anti-aliased edges) over a pixel rectangle; it is multiplied into the coverage of every drawing call.
+import geom
+
+/// A rectangle of 8-bit coverage. `data` holds `area.width() * area.height()` bytes, rows from the top; a mask
+/// with `full` set covers its whole area completely and keeps no data.
+pub struct Mask { area: geom.Rect, data: List<UInt8>, full: Bool }
+
+/// A mask that covers all of `area` and stores nothing.
+pub fn full_mask(area: view geom.Rect) -> Mask {
+  return Mask { area: geom.Rect { left: area.left, top: area.top, right: area.right, bottom: area.bottom }, data: List<UInt8>.new(), full: true }
+}
+
+impl Mask {
+  /// The coverage at the pixel (`x`, `y`) in device coordinates, 0 outside the area.
+  fn cover(view self, x: Int, y: Int) -> Int {
+    if !self.area.contains(x, y) { return 0 }
+    if self.full { return 255 }
+    return self.data.at((y - self.area.top) * (self.area.right - self.area.left) + (x - self.area.left)).to_int()
+  }
+
+  /// The number of bytes the mask holds.
+  fn bytes(view self) -> Int { return self.data.len() }
+}

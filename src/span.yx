@@ -1,0 +1,56 @@
+// span: the one place where a run of pixels of one row is blended, with the paint's color or shader and the clip
+// mask both taken into account. Plain runs (no shader, no mask) go to `Surface.blend_cover`, which has the shortcuts;
+// everything else is blended pixel by pixel with `Surface.blend_pixel`, which gives the same bytes.
+import blend
+import color
+import geom
+import mask
+import paint
+import surface
+
+/// True when the clip masks in force (the last of `masks`) change coverage: there is one and it is not `full`.
+pub fn masked(masks: view List<mask.Mask>) -> Bool {
+  if masks.is_empty() { return false }
+  return !masks.at(masks.len() - 1).full
+}
+
+/// Blend the pixels `x0..x1` of row `y` (device coordinates) with the paint at coverage `cover` (0..=255). `ox` and
+/// `oy` are the canvas translation (a shader's geometry is in canvas coordinates) and `masks` the clip masks, of
+/// which the last one counts. `scratch` holds the colors of a shader between calls and is resized as needed.
+pub fn blend_span(
+  target: mut surface.Surface,
+  y: Int,
+  x0: Int,
+  x1: Int,
+  p: view paint.Paint,
+  ox: Int,
+  oy: Int,
+  masks: view List<mask.Mask>,
+  cover: Int,
+  scratch: mut List<UInt8>,
+) {
+  let row = geom.Rect { left: x0, top: y, right: x1, bottom: y + 1 }.intersect(target.bounds())
+  if row.is_empty() { return }
+  let src = color.premultiply(p.color)
+  let m = masked(masks)
+  if !p.has_shader() && !m {
+    target.blend_cover(row, src, p.blend, cover)
+    return
+  }
+  if p.has_shader() {
+    p.shader.at(0).fill_span(row.left, row.right, y, ox, oy, scratch)
+  }
+  var px = color.Color { r: src.r, g: src.g, b: src.b, a: src.a }
+  for x in row.left..row.right {
+    if p.has_shader() {
+      let k = (x - row.left) * 4
+      px.r = scratch.at(k).to_int()
+      px.g = scratch.at(k + 1).to_int()
+      px.b = scratch.at(k + 2).to_int()
+      px.a = scratch.at(k + 3).to_int()
+    }
+    var cv = cover
+    if m { cv = color.div255(cv * masks.at(masks.len() - 1).cover(x, y)) }
+    target.blend_pixel(x, y, px, p.blend, cv)
+  }
+}

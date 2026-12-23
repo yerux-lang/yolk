@@ -1,0 +1,266 @@
+// gradient: shaders that give every pixel of a fill its own color. A shader is a gradient: a list of color stops
+// turned once into a table of 256 premultiplied colors, and a rule that maps a pixel to a position along the gradient
+// (a line for the linear kind, the distance from a centre for the radial kind). Colors are interpolated between
+// premultiplied stops, so a stop that fades to transparent does not leave a gray fringe. Everything is integer
+// arithmetic with checked ranges, so the same shader always gives the same bytes.
+//
+// The position of a pixel is the position of its centre. Beyond the ends of the gradient the `Extend` rule decides:
+// `Clamp` keeps the end colors, `Repeat` starts over and `Mirror` runs back and forth.
+import color
+import geom
+import limits
+import std.math as math
+
+/// The largest coordinate of a shader's geometry, in 24.8 fixed point (131072 pixels). Larger values are clamped.
+pub const MAX_SHADER_COORD: Int = 33554432
+
+/// What a gradient does outside its own length.
+pub enum Extend {
+  /// The first and last colors continue forever.
+  Clamp,
+  /// The gradient starts over at every whole length.
+  Repeat,
+  /// The gradient runs forward, then backward, then forward again.
+  Mirror,
+}
+derive Clone for Extend
+
+/// How a shader maps a pixel to a position along its table.
+pub enum Kind {
+  /// Position by the projection on a line from one point to another.
+  Linear,
+  /// Position by the distance from a centre, divided by a radius.
+  Radial,
+}
+derive Clone for Kind
+
+/// One color of a gradient: `offset` is the position in 16.16 fixed point (0 is the start, 65536 the end of the
+/// gradient) and `color` is straight alpha.
+pub struct Stop { offset: Int, color: color.Color }
+
+/// A stop at `offset` (16.16 fixed point, clamped to 0..=65536) with color `c`.
+pub fn stop(offset: Int, c: color.Color) -> Stop {
+  let o = if offset < 0 { 0 } else if offset > 65536 { 65536 } else { offset }
+  return Stop { offset: o, color: color.Color { r: c.r, g: c.g, b: c.b, a: c.a } }
+}
+
+/// A gradient ready to paint with. `table` holds 256 premultiplied RGBA entries; the other fields are the geometry
+/// in canvas coordinates (24.8 fixed point). Build one with `linear` or `radial`.
+pub struct Shader {
+  kind: Kind,
+  extend: Extend,
+  table: List<UInt8>,
+  x0: Int,
+  y0: Int,
+  dx: Int,
+  dy: Int,
+  dd: Int,
+  step: Int,
+  radius: Int,
+}
+derive Clone for Shader
+
+// the largest integer part of a position along a line before it saturates
+const POSITION_LIMIT: Int = 268435456
+
+fn clamp_shader(v: Int) -> Int {
+  if v < 0 - MAX_SHADER_COORD { return 0 - MAX_SHADER_COORD }
+  if v > MAX_SHADER_COORD { return MAX_SHADER_COORD }
+  return v
+}
+
+// the 256-entry table of premultiplied colors; the stops have been checked
+fn build_table(stops: view [Stop]) -> List<UInt8> {
+  let n = stops.len()
+  var pre = List<color.Color>.new()
+  for i in 0..n { pre.push(color.premultiply(stops.at(i).color)) }
+  var table = List<UInt8>.new()
+  for i in 0..256 {
+    let pos = (i * 65536 + 127) / 255
+    var j = 0 - 1
+    for k in 0..n {
+      if stops.at(k).offset <= pos { j = k }
+    }
+    var c = color.Color { r: 0, g: 0, b: 0, a: 0 }
+    if j < 0 {
+      c = pre.at(0)
+    } else if j == n - 1 {
+      c = pre.at(n - 1)
+    } else {
+      let a = pre.at(j)
+      let b = pre.at(j + 1)
+      let span = stops.at(j + 1).offset - stops.at(j).offset
+      let k = pos - stops.at(j).offset
+      c = color.Color {
+        r: lerp(a.r, b.r, k, span),
+        g: lerp(a.g, b.g, k, span),
+        b: lerp(a.b, b.b, k, span),
+        a: lerp(a.a, b.a, k, span),
+      }
+    }
+    table.push(c.r.to_uint8())
+    table.push(c.g.to_uint8())
+    table.push(c.b.to_uint8())
+    table.push(c.a.to_uint8())
+  }
+  return table
+}
+
+// a + (b - a) * k / span, rounded to nearest, for 0 <= k <= span
+fn lerp(a: Int, b: Int, k: Int, span: Int) -> Int {
+  return a + geom.div_round((b - a) * k, span)
+}
+
+fn check_stops(stops: view [Stop]) -> Result<Int, String> {
+  let n = stops.len()
+  if n < 1 { return Err("a gradient needs at least one stop") }
+  if n > limits.MAX_GRADIENT_STOPS { return Err("gradient has {n} stops, above {limits.MAX_GRADIENT_STOPS}") }
+  var last = 0
+  for i in 0..n {
+    let s = stops.at(i)
+    if s.offset < 0 || s.offset > 65536 { return Err("stop {i} has an offset outside 0..=65536") }
+    if s.offset < last { return Err("stop {i} is before the stop that precedes it") }
+    if s.color.r < 0 || s.color.g < 0 || s.color.b < 0 || s.color.a < 0 { return Err("stop {i} has a negative channel") }
+    if s.color.r > 255 || s.color.g > 255 || s.color.b > 255 || s.color.a > 255 { return Err("stop {i} has a channel above 255") }
+    last = s.offset
+  }
+  return Ok(n)
+}
+
+// num * 2^32 / dd as a 32-bit fraction, floored, for dd > 0; saturates when the integer part is beyond the limit
+fn ratio32(num: Int, dd: Int) -> Int {
+  let q = math.div_floor(num, dd)
+  if q > POSITION_LIMIT { return POSITION_LIMIT * 4294967296 }
+  if q < 0 - POSITION_LIMIT { return 0 - POSITION_LIMIT * 4294967296 }
+  var rem = num - q * dd
+  var frac = 0
+  for _ in 0..4 {
+    rem = rem * 256
+    let d = rem / dd
+    frac = frac * 256 + d
+    rem = rem - d * dd
+  }
+  return q * 4294967296 + frac
+}
+
+/// A linear gradient along the line from (`x0`, `y0`) to (`x1`, `y1`) (24.8 fixed point, canvas coordinates; each is
+/// clamped to plus or minus `MAX_SHADER_COORD`). The first stop is at the start point and the last at the end.
+/// Fails when the stops are empty, more than `limits.MAX_GRADIENT_STOPS`, out of order or out of range, or when
+/// the two points coincide.
+pub fn linear(x0: Int, y0: Int, x1: Int, y1: Int, stops: view [Stop], extend: Extend) -> Result<Shader, String> {
+  check_stops(stops)?
+  let ax = clamp_shader(x0)
+  let ay = clamp_shader(y0)
+  let dx = clamp_shader(x1) - ax
+  let dy = clamp_shader(y1) - ay
+  let dd = dx * dx + dy * dy
+  if dd == 0 { return Err("a linear gradient needs two different points") }
+  return Ok(Shader {
+    kind: Kind.Linear,
+    extend: extend,
+    table: build_table(stops),
+    x0: ax,
+    y0: ay,
+    dx: dx,
+    dy: dy,
+    dd: dd,
+    step: ratio32(256 * dx, dd),
+    radius: 0,
+  })
+}
+
+/// A radial gradient around (`cx`, `cy`) that reaches its last stop at distance `radius` (24.8 fixed point; the
+/// centre is clamped to plus or minus `MAX_SHADER_COORD`). Fails for a radius below 1 or above `MAX_SHADER_COORD`
+/// and for the stop errors of `linear`.
+pub fn radial(cx: Int, cy: Int, radius: Int, stops: view [Stop], extend: Extend) -> Result<Shader, String> {
+  check_stops(stops)?
+  if radius < 1 { return Err("a radial gradient needs a positive radius") }
+  if radius > MAX_SHADER_COORD { return Err("radial gradient radius above {MAX_SHADER_COORD}") }
+  return Ok(Shader {
+    kind: Kind.Radial,
+    extend: extend,
+    table: build_table(stops),
+    x0: clamp_shader(cx),
+    y0: clamp_shader(cy),
+    dx: 0,
+    dy: 0,
+    dd: 1,
+    step: 0,
+    radius: radius,
+  })
+}
+
+// the table index for a position `p` in 16.16 fixed point
+fn index_of(p: Int, extend: Extend) -> Int {
+  var f = p
+  match extend {
+    Clamp => {
+      if p <= 0 { return 0 }
+      if p >= 65536 { return 255 }
+    }
+    Repeat => { f = math.mod_floor(p, 65536) }
+    Mirror => {
+      f = math.mod_floor(p, 131072)
+      if f > 65536 { f = 131072 - f }
+    }
+  }
+  return (f * 255 + 32768) / 65536
+}
+
+impl Shader {
+  /// Write the premultiplied RGBA colors of the pixels `x0..x1` of row `y` (device coordinates) into `out`, four
+  /// bytes per pixel from index 0; `out` grows when it is shorter than needed. `ox` and `oy` are the canvas
+  /// translation: the shader's geometry is in canvas coordinates, so the pixel (`x`, `y`) of the device is the
+  /// canvas point (`x - ox`, `y - oy`).
+  fn fill_span(view self, x0: Int, x1: Int, y: Int, ox: Int, oy: Int, out: mut List<UInt8>) {
+    let n = x1 - x0
+    if n <= 0 { return }
+    while out.len() < n * 4 { out.push(0u8) }
+    let rx = (geom.clamp_coord(x0) - geom.clamp_coord(ox)) * 256 + 128 - self.x0
+    let ry = (geom.clamp_coord(y) - geom.clamp_coord(oy)) * 256 + 128 - self.y0
+    match self.kind {
+      Linear => {
+        var t = ratio32(rx * self.dx + ry * self.dy, self.dd)
+        for i in 0..n {
+          let k = index_of(math.div_floor(t, 65536), self.extend) * 4
+          out.set(i * 4, self.table.at(k))
+          out.set(i * 4 + 1, self.table.at(k + 1))
+          out.set(i * 4 + 2, self.table.at(k + 2))
+          out.set(i * 4 + 3, self.table.at(k + 3))
+          t = t + self.step
+        }
+      }
+      Radial => {
+        let cy = if ry < 0 - 1073741824 { 0 - 1073741824 } else if ry > 1073741824 { 1073741824 } else { ry }
+        var cx = if rx < 0 - 1073741824 { 0 - 1073741824 } else if rx > 1073741824 { 1073741824 } else { rx }
+        for i in 0..n {
+          let dist = math.isqrt(cx * cx + cy * cy)
+          let k = index_of((dist * 65536 + self.radius / 2) / self.radius, self.extend) * 4
+          out.set(i * 4, self.table.at(k))
+          out.set(i * 4 + 1, self.table.at(k + 1))
+          out.set(i * 4 + 2, self.table.at(k + 2))
+          out.set(i * 4 + 3, self.table.at(k + 3))
+          if cx < 1073741824 { cx = cx + 256 }
+        }
+      }
+    }
+  }
+
+  /// The premultiplied color the shader gives the pixel (`x`, `y`) of canvas coordinates (no translation).
+  fn color_at(view self, x: Int, y: Int) -> color.Color {
+    var out = List<UInt8>.new()
+    self.fill_span(x, x + 1, y, 0, 0, out)
+    return color.Color { r: out.at(0).to_int(), g: out.at(1).to_int(), b: out.at(2).to_int(), a: out.at(3).to_int() }
+  }
+
+  /// The color of table entry `i` (0..=255, clamped), premultiplied.
+  fn table_color(view self, i: Int) -> color.Color {
+    let k = (if i < 0 { 0 } else if i > 255 { 255 } else { i }) * 4
+    return color.Color {
+      r: self.table.at(k).to_int(),
+      g: self.table.at(k + 1).to_int(),
+      b: self.table.at(k + 2).to_int(),
+      a: self.table.at(k + 3).to_int(),
+    }
+  }
+}
