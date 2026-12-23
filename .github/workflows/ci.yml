@@ -1,0 +1,19 @@
+name: CI
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    env:
+      YERUX_VERSION: ${{ vars.YERUX_VERSION || '3.2.7' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Yerux
+        run: |
+          curl --fail --silent --show-error --location https://raw.githubusercontent.com/yerux-lang/yerux/main/install.sh -o "$RUNNER_TEMP/yerux-install.sh"
+          sh "$RUNNER_TEMP/yerux-install.sh" --prefix "$RUNNER_TEMP/yerux"
+          printf '%s\n' "$RUNNER_TEMP/yerux/bin" >> "$GITHUB_PATH"
+      - name: Test the package and examples
+        run: bash check.sh
