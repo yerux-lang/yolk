@@ -5,11 +5,14 @@ import canvas
 import codec_png
 import color
 import geom
+import gradient
+import image
 import diff
 import limits
 import paint
 import path
 import pngkit
+import shadow
 import stroke
 import surface
 import zlib
@@ -308,5 +311,156 @@ test "random small paths: a fill and its reverse have the same coverage" {
     let db = b.into_surface()
     // reversing a polygon flips the sign of every area; the rule uses its magnitude, so the pictures match
     assert(diff.diff(da, db, 1).is_match())
+  }
+}
+
+// ---- phase 3: gradients, clips by path, images and shadows with extreme values ----
+
+// a coordinate in 24.8 units: mostly small, sometimes absurd (kept from overflowing the multiplication by 64)
+fn fc(rng: mut Rng) -> Int {
+  let v = rng.coord()
+  if v > 100000000000 || v < -100000000000 { return v }
+  return v * 64
+}
+
+fn fuzz_stops(rng: mut Rng) -> List<gradient.Stop> {
+  var s = List<gradient.Stop>.new()
+  let n = rng.range(0, 6)
+  var at = 0
+  for _ in 0..n {
+    at = at + rng.below(30000)
+    s.push(gradient.stop(at, color.rgba(rng.below(256), rng.below(256), rng.below(256), rng.below(256))))
+  }
+  if rng.below(40) == 0 { for _ in 0..70 { s.push(gradient.stop(65536, color.white())) } }
+  return s
+}
+
+fn fuzz_shader(rng: mut Rng) -> Result<gradient.Shader, String> {
+  let ext = rng.below(3)
+  let e = if ext == 0 { gradient.Extend.Clamp } else if ext == 1 { gradient.Extend.Repeat } else { gradient.Extend.Mirror }
+  let stops = fuzz_stops(rng)
+  if rng.below(2) == 0 {
+    return gradient.linear(fc(rng), fc(rng), fc(rng), fc(rng), stops, e)
+  }
+  return gradient.radial(fc(rng), fc(rng), fc(rng), stops, e)
+}
+
+fn fuzz_path(rng: mut Rng) -> path.Path {
+  var b = path.builder()
+  b.move_to(fc(rng), fc(rng))
+  for _ in 0..rng.range(1, 7) {
+    let k = rng.below(4)
+    if k == 0 {
+      b.line_to(fc(rng), fc(rng))
+    } else if k == 1 {
+      b.quad_to(fc(rng), fc(rng), fc(rng), fc(rng))
+    } else if k == 2 {
+      b.cubic_to(fc(rng), fc(rng), fc(rng), fc(rng), fc(rng), fc(rng))
+    } else {
+      b.close()
+    }
+  }
+  match b.finish() {
+    Ok(p) => { return p }
+    Err(_) => {
+      var e = path.builder()
+      e.move_to(0, 0)
+      e.line_to(2560, 2560)
+      return e.finish().unwrap()
+    }
+  }
+}
+
+fn fuzz_matrix(rng: mut Rng) -> geom.Matrix {
+  let k = rng.below(6)
+  if k == 0 { return geom.Matrix { a: rng.coord(), b: rng.coord(), c: rng.coord(), d: rng.coord(), e: rng.coord(), f: rng.coord() } }
+  if k == 1 { return geom.rotate(rng.range(0, 360 * 65536)).concat(geom.scale(rng.range(1, 400000), rng.range(1, 400000))) }
+  return geom.translate(rng.range(-3000, 8000), rng.range(-3000, 8000)).concat(geom.rotate(rng.range(0, 360 * 65536))).concat(geom.scale(rng.range(2000, 300000), rng.range(2000, 300000)))
+}
+
+test "random gradients, clips by path, images and shadows with absurd coordinates keep the surface valid" {
+  var rng = Rng { state: 31337 }
+  var img = surface.surface(7, 5).unwrap()
+  for i in 0..35 { assert(img.set_stored(i % 7, i / 7, color.premultiply(color.rgba(i * 7, i * 3, 255 - i * 5, 60 + i * 5)))) }
+  var drawn = 0
+  for round in 0..250 {
+    var c = canvas.canvas(surface.surface(36, 28).unwrap())
+    c.clear(color.rgb(rng.below(256), rng.below(256), rng.below(256)))
+    for _ in 0..8 {
+      let op = rng.below(9)
+      let col = color.rgba(rng.below(256), rng.below(256), rng.below(256), rng.below(256))
+      var p = paint.paint(col)
+      let sh = fuzz_shader(rng)
+      if sh.is_ok() && rng.below(3) != 0 { p = p.with_shader(sh.unwrap()) }
+      if rng.below(4) == 0 { p = p.with_blend(blend.BlendMode.DstOut) }
+      if op == 0 {
+        let _ = c.fill_path(fuzz_path(rng), p, path.FillRule.EvenOdd)
+      } else if op == 1 {
+        let _ = c.stroke_path(fuzz_path(rng), p, stroke.stroke(rng.range(0, 30)))
+      } else if op == 2 {
+        c.draw_rect(geom.rect(rng.coord(), rng.coord(), rng.coord(), rng.coord()), p)
+      } else if op == 3 {
+        if c.save().is_ok() { drawn = drawn + 1 }
+        let _ = c.clip_path(fuzz_path(rng), path.FillRule.NonZero)
+      } else if op == 4 {
+        let _ = c.restore()
+      } else if op == 5 {
+        let ip = image.image_paint().with_opacity(rng.below(300)).with_sampling(if rng.below(2) == 0 { image.Sampling.Bilinear } else { image.Sampling.Nearest })
+        let _ = c.draw_image_matrix(img, fuzz_matrix(rng), ip)
+      } else if op == 6 {
+        c.draw_image_part(img, geom.rect(rng.range(-3, 9), rng.range(-3, 7), rng.range(-3, 9), rng.range(-3, 7)), geom.rect(rng.coord(), rng.coord(), rng.coord(), rng.coord()), image.image_paint())
+      } else if op == 7 {
+        let _ = c.draw_shadow(fuzz_path(rng), path.FillRule.NonZero, rng.coord(), rng.coord(), rng.range(-2, 7), col)
+      } else {
+        c.translate(rng.coord(), rng.coord())
+      }
+      assert(c.mask_memory() <= limits.MAX_CLIP_MASK_BYTES)
+    }
+    let out = c.into_surface()
+    assert(valid(out))
+  }
+  assert(drawn > 0)
+}
+
+test "with a clip by path, nothing outside the clip rectangle changes and nothing outside the mask is drawn" {
+  var rng = Rng { state: 909 }
+  for round in 0..150 {
+    var c = canvas.canvas(surface.surface(40, 30).unwrap())
+    c.clear(color.rgb(10, 20, 30))
+    let before = c.snapshot()
+    assert(c.clip_path(path.circle_path_fixed(rng.range(0, 40) * 256, rng.range(0, 30) * 256, rng.range(1, 20) * 256), path.FillRule.NonZero).is_ok())
+    let clip = c.clip_bounds()
+    for _ in 0..6 {
+      var p = paint.paint(color.rgb(255, 255, 255))
+      let sh = fuzz_shader(rng)
+      if sh.is_ok() { p = p.with_shader(sh.unwrap()) }
+      c.draw_rect(geom.rect(rng.coord(), rng.coord(), rng.coord(), rng.coord()), p)
+      let _ = c.fill_path(fuzz_path(rng), p, path.FillRule.NonZero)
+    }
+    let after = c.into_surface()
+    assert(valid(after))
+    for y in 0..30 {
+      for x in 0..40 {
+        if !clip.contains(x, y) {
+          for k in 0..4 { assert(after.pixels.at((y * 40 + x) * 4 + k) == before.pixels.at((y * 40 + x) * 4 + k)) }
+        }
+      }
+    }
+  }
+}
+
+test "blurs of random planes stay inside the range and never hang" {
+  var rng = Rng { state: 4711 }
+  for _ in 0..120 {
+    let w = rng.range(1, 24)
+    let h = rng.range(1, 24)
+    var plane = List<UInt8>.new()
+    for _ in 0..w * h { plane.push(rng.below(256).to_uint8()) }
+    let r = rng.range(0, 40)
+    let out = shadow.blur_plane(plane, w, h, r).unwrap()
+    assert(out.len() == w * h)
+    var hi = 0
+    for i in 0..w * h { if plane.at(i).to_int() > hi { hi = plane.at(i).to_int() } }
+    for i in 0..w * h { assert(out.at(i).to_int() <= hi) }
   }
 }

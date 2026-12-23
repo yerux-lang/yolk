@@ -1,0 +1,269 @@
+// The scenes of the phase 3 goldens (tests/golden/g3_*.png): gradients, clips by path, images and shadows.
+// Coordinates of paths and gradients are 24.8 fixed point: `px(n)` is n pixels.
+import blend
+import geom
+import path
+import scenes
+import stroke
+import gradient
+import image
+import yolk
+
+fn px(n: Int) -> Int { return n * 256 }
+
+fn fresh(w: Int, h: Int) -> yolk.Canvas {
+  var c = yolk.canvas(yolk.new_surface(w, h).unwrap())
+  c.clear(yolk.white())
+  return c
+}
+
+fn ink(r: Int, g: Int, b: Int) -> yolk.Paint { return yolk.paint(yolk.rgb(r, g, b)) }
+
+fn two(a: yolk.Color, b: yolk.Color) -> List<yolk.Stop> {
+  var s = List<yolk.Stop>.new()
+  s.push(yolk.stop(0, a))
+  s.push(yolk.stop(65536, b))
+  return s
+}
+
+fn three(a: yolk.Color, b: yolk.Color, c: yolk.Color) -> List<yolk.Stop> {
+  var s = List<yolk.Stop>.new()
+  s.push(yolk.stop(0, a))
+  s.push(yolk.stop(32768, b))
+  s.push(yolk.stop(65536, c))
+  return s
+}
+
+pub fn checker_back(c: mut yolk.Canvas, w: Int, h: Int) {
+  c.clear(yolk.rgb(255, 255, 255))
+  for y in 0..h / 8 + 1 {
+    for x in 0..w / 8 + 1 {
+      if (x + y) % 2 == 0 { c.draw_rect(yolk.rect(x * 8, y * 8, x * 8 + 8, y * 8 + 8), ink(200, 200, 200)) }
+    }
+  }
+}
+
+pub fn scene_linear_clamp() -> yolk.Surface {
+  var c = fresh(64, 32)
+  let sh = yolk.linear_gradient(px(8), 0, px(56), 0, three(yolk.rgb(220, 40, 40), yolk.rgb(240, 220, 40), yolk.rgb(40, 60, 220)), gradient.Extend.Clamp).unwrap()
+  c.draw_rect(yolk.rect(0, 0, 64, 32), yolk.shaded(sh))
+  return c.into_surface()
+}
+
+pub fn scene_linear_diagonal() -> yolk.Surface {
+  var c = fresh(64, 64)
+  let sh = yolk.linear_gradient(px(10), px(10), px(54), px(54), two(yolk.rgb(30, 30, 120), yolk.rgb(250, 200, 60)), gradient.Extend.Clamp).unwrap()
+  assert(c.fill_round_rect(yolk.rect(4, 4, 60, 60), 12, 12, yolk.shaded(sh)).is_ok())
+  return c.into_surface()
+}
+
+pub fn scene_linear_repeat() -> yolk.Surface {
+  var c = fresh(64, 32)
+  let sh = yolk.linear_gradient(px(0), 0, px(16), px(8), two(yolk.rgb(0, 0, 0), yolk.rgb(255, 255, 255)), gradient.Extend.Repeat).unwrap()
+  c.draw_rect(yolk.rect(0, 0, 64, 32), yolk.shaded(sh))
+  return c.into_surface()
+}
+
+pub fn scene_linear_mirror() -> yolk.Surface {
+  var c = fresh(64, 32)
+  let sh = yolk.linear_gradient(px(0), 0, px(16), 0, two(yolk.rgb(200, 30, 90), yolk.rgb(30, 160, 200)), gradient.Extend.Mirror).unwrap()
+  c.draw_rect(yolk.rect(0, 0, 64, 32), yolk.shaded(sh))
+  return c.into_surface()
+}
+
+pub fn scene_linear_hard_stops() -> yolk.Surface {
+  var c = fresh(64, 16)
+  var s = List<yolk.Stop>.new()
+  s.push(yolk.stop(0, yolk.rgb(230, 60, 60)))
+  s.push(yolk.stop(21845, yolk.rgb(230, 60, 60)))
+  s.push(yolk.stop(21845, yolk.rgb(60, 200, 90)))
+  s.push(yolk.stop(43690, yolk.rgb(60, 200, 90)))
+  s.push(yolk.stop(43690, yolk.rgb(60, 90, 230)))
+  s.push(yolk.stop(65536, yolk.rgb(60, 90, 230)))
+  let sh = yolk.linear_gradient(0, 0, px(64), 0, s, gradient.Extend.Clamp).unwrap()
+  c.draw_rect(yolk.rect(0, 0, 64, 16), yolk.shaded(sh))
+  return c.into_surface()
+}
+
+pub fn scene_linear_alpha() -> yolk.Surface {
+  var c = fresh(64, 32)
+  checker_back(c, 64, 32)
+  let sh = yolk.linear_gradient(px(4), 0, px(60), 0, two(yolk.rgba(220, 20, 20, 255), yolk.rgba(20, 20, 220, 0)), gradient.Extend.Clamp).unwrap()
+  c.draw_rect(yolk.rect(0, 4, 64, 28), yolk.shaded(sh))
+  return c.into_surface()
+}
+
+pub fn scene_radial_clamp() -> yolk.Surface {
+  var c = fresh(64, 64)
+  let sh = yolk.radial_gradient(px(26), px(26), px(30), two(yolk.rgb(255, 255, 255), yolk.rgb(20, 70, 190)), gradient.Extend.Clamp).unwrap()
+  assert(c.fill_circle(px(32), px(32), px(28), yolk.shaded(sh)).is_ok())
+  return c.into_surface()
+}
+
+pub fn scene_radial_repeat() -> yolk.Surface {
+  var c = fresh(64, 64)
+  let sh = yolk.radial_gradient(px(32), px(32), px(12), three(yolk.rgb(250, 230, 80), yolk.rgb(200, 40, 60), yolk.rgb(40, 30, 90)), gradient.Extend.Repeat).unwrap()
+  c.draw_rect(yolk.rect(0, 0, 64, 64), yolk.shaded(sh))
+  return c.into_surface()
+}
+
+pub fn scene_radial_mirror() -> yolk.Surface {
+  var c = fresh(64, 64)
+  let sh = yolk.radial_gradient(px(32), px(32), px(14), two(yolk.rgb(255, 255, 255), yolk.rgb(0, 120, 90)), gradient.Extend.Mirror).unwrap()
+  c.draw_rect(yolk.rect(0, 0, 64, 64), yolk.shaded(sh))
+  return c.into_surface()
+}
+
+pub fn scene_gradient_stroke() -> yolk.Surface {
+  var c = fresh(64, 64)
+  let sh = yolk.linear_gradient(px(8), px(8), px(56), px(56), two(yolk.rgb(240, 80, 20), yolk.rgb(20, 80, 240)), gradient.Extend.Clamp).unwrap()
+  var b = path.builder()
+  b.move_to(px(8), px(52))
+  b.cubic_to(px(8), px(-10), px(56), px(74), px(56), px(12))
+  assert(c.stroke_path(b.finish().unwrap(), yolk.shaded(sh), stroke.stroke(9)).is_ok())
+  return c.into_surface()
+}
+
+pub fn scene_gradient_blend_translate() -> yolk.Surface {
+  var c = fresh(64, 48)
+  checker_back(c, 64, 48)
+  let sh = yolk.linear_gradient(0, 0, px(40), 0, two(yolk.rgba(255, 0, 0, 230), yolk.rgba(0, 0, 255, 60)), gradient.Extend.Clamp).unwrap()
+  c.translate(12, 8)
+  c.draw_rect(yolk.rect(0, 0, 40, 32), yolk.shaded(sh))
+  return c.into_surface()
+}
+
+pub fn star() -> path.Path {
+  var b = path.builder()
+  b.move_to(px(32), px(4))
+  b.line_to(px(50), px(58))
+  b.line_to(px(4), px(24))
+  b.line_to(px(60), px(24))
+  b.line_to(px(14), px(58))
+  b.close()
+  return b.finish().unwrap()
+}
+
+pub fn scene_clip_circle() -> yolk.Surface {
+  var c = fresh(64, 64)
+  assert(c.clip_path(path.circle_path_fixed(px(32), px(32), px(24)), path.FillRule.NonZero).is_ok())
+  let sh = yolk.linear_gradient(0, 0, px(64), px(64), two(yolk.rgb(250, 90, 40), yolk.rgb(40, 40, 160)), gradient.Extend.Clamp).unwrap()
+  c.draw_rect(yolk.rect(0, 0, 64, 64), yolk.shaded(sh))
+  return c.into_surface()
+}
+
+pub fn scene_clip_nested() -> yolk.Surface {
+  var c = fresh(64, 64)
+  assert(c.clip_path(path.circle_path_fixed(px(32), px(32), px(28)), path.FillRule.NonZero).is_ok())
+  assert(c.clip_path(star(), path.FillRule.NonZero).is_ok())
+  c.draw_rect(yolk.rect(0, 0, 64, 64), ink(30, 120, 90))
+  return c.into_surface()
+}
+
+pub fn scene_clip_evenodd() -> yolk.Surface {
+  var c = fresh(64, 64)
+  assert(c.clip_path(star(), path.FillRule.EvenOdd).is_ok())
+  let sh = yolk.radial_gradient(px(32), px(32), px(32), two(yolk.rgb(255, 230, 90), yolk.rgb(190, 40, 40)), gradient.Extend.Clamp).unwrap()
+  c.draw_rect(yolk.rect(0, 0, 64, 64), yolk.shaded(sh))
+  return c.into_surface()
+}
+
+pub fn scene_clip_restore() -> yolk.Surface {
+  var c = fresh(64, 64)
+  assert(c.save().is_ok())
+  assert(c.clip_path(path.circle_path_fixed(px(20), px(20), px(14)), path.FillRule.NonZero).is_ok())
+  c.draw_rect(yolk.rect(0, 0, 64, 64), ink(200, 50, 50))
+  assert(c.save().is_ok())
+  assert(c.clip_path(path.circle_path_fixed(px(26), px(26), px(14)), path.FillRule.NonZero).is_ok())
+  c.draw_rect(yolk.rect(0, 0, 64, 64), yolk.paint(yolk.rgba(40, 60, 200, 170)))
+  assert(c.restore())
+  assert(c.restore())
+  c.draw_rect(yolk.rect(40, 40, 60, 60), ink(30, 150, 80))
+  return c.into_surface()
+}
+
+pub fn scene_clip_lines_and_oval() -> yolk.Surface {
+  var c = fresh(64, 48)
+  assert(c.clip_path(path.oval_path(yolk.rect(6, 6, 58, 42)), path.FillRule.NonZero).is_ok())
+  for i in 0..12 { c.draw_line(0, i * 4, 63, i * 4 + 20, yolk.paint(yolk.rgb(i * 20, 60, 255 - i * 20)).with_width(2)) }
+  return c.into_surface()
+}
+
+// an 8 by 8 picture with distinct quadrants, a diagonal and a half transparent corner
+pub fn sample_image() -> yolk.Surface {
+  var c = yolk.canvas(yolk.new_surface(8, 8).unwrap())
+  c.draw_rect(yolk.rect(0, 0, 4, 4), ink(220, 50, 50))
+  c.draw_rect(yolk.rect(4, 0, 8, 4), ink(50, 200, 80))
+  c.draw_rect(yolk.rect(0, 4, 4, 8), ink(50, 80, 220))
+  c.draw_rect(yolk.rect(4, 4, 8, 8), yolk.paint(yolk.rgba(240, 220, 60, 120)))
+  for i in 0..8 { c.draw_rect(yolk.rect(i, i, i + 1, i + 1), ink(20, 20, 20)) }
+  return c.into_surface()
+}
+
+pub fn scene_image_nearest() -> yolk.Surface {
+  var c = fresh(64, 40)
+  checker_back(c, 64, 40)
+  let img = sample_image()
+  c.draw_image(img, 4, 4, yolk.image_paint())
+  c.draw_image_rect(img, yolk.rect(20, 4, 52, 36), yolk.image_paint())
+  return c.into_surface()
+}
+
+pub fn scene_image_bilinear() -> yolk.Surface {
+  var c = fresh(64, 40)
+  checker_back(c, 64, 40)
+  let img = sample_image()
+  c.draw_image_rect(img, yolk.rect(4, 4, 36, 36), yolk.image_paint().with_sampling(image.Sampling.Bilinear))
+  c.draw_image_rect(img, yolk.rect(42, 4, 58, 20), yolk.image_paint().with_sampling(image.Sampling.Bilinear))
+  return c.into_surface()
+}
+
+pub fn scene_image_down() -> yolk.Surface {
+  var c = fresh(48, 24)
+  var big = yolk.canvas(yolk.new_surface(32, 32).unwrap())
+  for y in 0..8 {
+    for x in 0..8 { big.draw_rect(yolk.rect(x * 4, y * 4, x * 4 + 4, y * 4 + 4), ink((x * 32) % 256, (y * 32) % 256, 120)) }
+  }
+  let img = big.into_surface()
+  c.draw_image_rect(img, yolk.rect(2, 2, 18, 18), yolk.image_paint())
+  c.draw_image_rect(img, yolk.rect(26, 2, 42, 18), yolk.image_paint().with_sampling(image.Sampling.Bilinear))
+  return c.into_surface()
+}
+
+pub fn scene_image_rotated() -> yolk.Surface {
+  var c = fresh(64, 64)
+  let img = sample_image()
+  let m = geom.translate(px(32), px(10)).concat(geom.rotate(30 * 65536)).concat(geom.scale(5 * 65536, 5 * 65536))
+  assert(c.draw_image_matrix(img, m, yolk.image_paint()).is_ok())
+  let n = geom.translate(px(4), px(40)).concat(geom.skew(32768, 0)).concat(geom.scale(2 * 65536, 2 * 65536))
+  assert(c.draw_image_matrix(img, n, yolk.image_paint().with_sampling(image.Sampling.Bilinear)).is_ok())
+  return c.into_surface()
+}
+
+pub fn scene_image_opacity() -> yolk.Surface {
+  var c = fresh(64, 40)
+  checker_back(c, 64, 40)
+  let img = sample_image()
+  c.draw_image_rect(img, yolk.rect(2, 4, 34, 36), yolk.image_paint().with_opacity(128))
+  c.draw_image_rect(img, yolk.rect(30, 4, 62, 36), yolk.image_paint().with_opacity(200).with_sampling(image.Sampling.Bilinear))
+  return c.into_surface()
+}
+
+pub fn scene_image_part_clipped() -> yolk.Surface {
+  var c = fresh(64, 64)
+  let img = sample_image()
+  c.draw_image_part(img, yolk.rect(2, 2, 6, 6), yolk.rect(2, 2, 26, 26), yolk.image_paint())
+  assert(c.clip_path(path.circle_path_fixed(px(44), px(40), px(18)), path.FillRule.NonZero).is_ok())
+  c.draw_image_rect(img, yolk.rect(24, 20, 64, 60), yolk.image_paint().with_sampling(image.Sampling.Bilinear))
+  return c.into_surface()
+}
+
+pub fn scene_shadows() -> yolk.Surface {
+  var c = fresh(80, 56)
+  c.clear(yolk.rgb(235, 238, 245))
+  assert(c.draw_shadow_rect(yolk.rect(8, 8, 36, 30), 3, 4, 3, yolk.rgba(0, 0, 0, 150)).is_ok())
+  c.draw_rect(yolk.rect(8, 8, 36, 30), ink(250, 250, 250))
+  assert(c.draw_shadow(path.circle_path_fixed(px(58), px(28), px(12)), path.FillRule.NonZero, 2, 3, 5, yolk.rgba(20, 20, 90, 200)).is_ok())
+  assert(c.fill_circle(px(58), px(28), px(12), ink(240, 120, 40)).is_ok())
+  return c.into_surface()
+}

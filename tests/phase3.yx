@@ -1,0 +1,428 @@
+// Properties of gradients, clips by path, images and blurs: things that must hold for every input, checked on many.
+import blend
+import color
+import geom
+import limits
+import path
+import shadow
+import stroke
+import gradient
+import image
+import yolk
+
+fn px(n: Int) -> Int { return n * 256 }
+
+fn two(a: yolk.Color, b: yolk.Color) -> List<yolk.Stop> {
+  var s = List<yolk.Stop>.new()
+  s.push(yolk.stop(0, a))
+  s.push(yolk.stop(65536, b))
+  return s
+}
+
+fn blank(w: Int, h: Int) -> yolk.Canvas { return yolk.canvas(yolk.new_surface(w, h).unwrap()) }
+
+fn same(a: view yolk.Surface, b: view yolk.Surface) -> Bool { return yolk.diff(a, b, 0).is_match() }
+
+fn mode_of(i: Int) -> blend.BlendMode {
+  if i == 0 { return blend.BlendMode.SrcOver }
+  if i == 1 { return blend.BlendMode.Src }
+  if i == 2 { return blend.BlendMode.Clear }
+  if i == 3 { return blend.BlendMode.DstIn }
+  return blend.BlendMode.DstOut
+}
+
+fn red_of(s: view yolk.Surface, x: Int, y: Int) -> Int { return s.stored(x, y).unwrap().r }
+
+// ---- gradients ----
+
+test "a gradient with two equal stops is flat and equals a plain fill, edges included" {
+  let c0 = yolk.rgba(200, 90, 30, 180)
+  let flat = yolk.linear_gradient(0, 0, px(50), px(20), two(yolk.rgba(200, 90, 30, 180), yolk.rgba(200, 90, 30, 180)), gradient.Extend.Repeat).unwrap()
+  let radial = yolk.radial_gradient(px(10), px(5), px(17), two(yolk.rgba(200, 90, 30, 180), yolk.rgba(200, 90, 30, 180)), gradient.Extend.Mirror).unwrap()
+  for i in 0..256 {
+    let e = flat.table_color(i)
+    let want = color.premultiply(c0)
+    assert(e.r == want.r && e.g == want.g && e.b == want.b && e.a == want.a)
+  }
+  for shader_kind in 0..2 {
+    var a = blank(40, 30)
+    var b = blank(40, 30)
+    a.clear(yolk.rgb(30, 60, 90))
+    b.clear(yolk.rgb(30, 60, 90))
+    let sh = if shader_kind == 0 { flat.clone() } else { radial.clone() }
+    assert(a.fill_circle(px(20) + 77, px(15) - 33, px(11) + 100, yolk.shaded(sh)).is_ok())
+    assert(b.fill_circle(px(20) + 77, px(15) - 33, px(11) + 100, yolk.paint(c0)).is_ok())
+    a.draw_rect(yolk.rect(2, 2, 12, 9), yolk.shaded(sh))
+    b.draw_rect(yolk.rect(2, 2, 12, 9), yolk.paint(c0))
+    assert(same(a.into_surface(), b.into_surface()))
+  }
+}
+
+test "a gradient reaches its end colors and clamps beyond them" {
+  let sh = yolk.linear_gradient(px(10), 0, px(30), 0, two(yolk.rgb(255, 0, 0), yolk.rgb(0, 0, 255)), gradient.Extend.Clamp).unwrap()
+  let first = sh.table_color(0)
+  let last = sh.table_color(255)
+  assert(first.r == 255 && first.b == 0 && last.r == 0 && last.b == 255)
+  let left = sh.color_at(0, 3)
+  let right = sh.color_at(60, 3)
+  assert(left.r == 255 && left.b == 0 && right.r == 0 && right.b == 255)
+}
+
+test "a horizontal black to white gradient never gets darker from left to right" {
+  let sh = yolk.linear_gradient(px(4), px(3), px(60), px(3), two(yolk.rgb(0, 0, 0), yolk.rgb(255, 255, 255)), gradient.Extend.Clamp).unwrap()
+  var last = 0
+  for x in 0..64 {
+    let v = sh.color_at(x, 9).r
+    assert(v >= last)
+    last = v
+    assert(sh.color_at(x, 9).r == sh.color_at(x, 40).r)
+  }
+}
+
+test "repeat has the period of the gradient and mirror is symmetric about its end" {
+  let rep = yolk.linear_gradient(0, 0, px(16), 0, two(yolk.rgb(0, 0, 0), yolk.rgb(255, 255, 255)), gradient.Extend.Repeat).unwrap()
+  let mir = yolk.linear_gradient(0, 0, px(16), 0, two(yolk.rgb(0, 0, 0), yolk.rgb(255, 255, 255)), gradient.Extend.Mirror).unwrap()
+  for x in 0..16 {
+    assert(rep.color_at(x, 0).r == rep.color_at(x + 16, 0).r)
+    assert(rep.color_at(x, 0).r == rep.color_at(x - 32, 0).r)
+    // the pixel x and the pixel 31 - x are mirror images about x = 16
+    assert(mir.color_at(x, 0).r == mir.color_at(31 - x, 0).r)
+  }
+}
+
+test "a radial gradient is symmetric about its centre and grows with the distance" {
+  let sh = yolk.radial_gradient(px(20), px(20), px(15), two(yolk.rgb(0, 0, 0), yolk.rgb(255, 255, 255)), gradient.Extend.Clamp).unwrap()
+  var last = 0
+  for k in 0..20 {
+    let v = sh.color_at(20 + k, 20).r
+    assert(v >= last)
+    last = v
+  }
+  assert(sh.color_at(20, 20).r < 20)
+  assert(sh.color_at(39, 39).r == 255)
+  for k in 0..12 {
+    assert(sh.color_at(20 + k, 20).r == sh.color_at(19 - k, 20).r)
+    assert(sh.color_at(20, 20 + k).r == sh.color_at(20, 19 - k).r)
+  }
+}
+
+test "colors are interpolated premultiplied: fading to transparent does not go gray" {
+  let sh = yolk.linear_gradient(0, 0, px(64), 0, two(yolk.rgba(255, 0, 0, 255), yolk.rgba(0, 0, 255, 0)), gradient.Extend.Clamp).unwrap()
+  let mid = sh.table_color(128)
+  // premultiplied red falls with alpha, and no blue appears: the transparent stop is black with alpha 0
+  assert(mid.a > 120 && mid.a < 136)
+  assert(mid.r == mid.a || mid.r + 1 >= mid.a || mid.r + 2 >= mid.a)
+  assert(mid.b <= 1)
+  for i in 0..256 {
+    let e = sh.table_color(i)
+    assert(e.r <= e.a && e.g <= e.a && e.b <= e.a)
+  }
+}
+
+test "a shader follows the canvas translation" {
+  var a = blank(40, 20)
+  var b = blank(40, 20)
+  let s1 = yolk.linear_gradient(px(5), 0, px(25), 0, two(yolk.rgb(255, 255, 0), yolk.rgb(0, 128, 255)), gradient.Extend.Clamp).unwrap()
+  let s2 = yolk.linear_gradient(px(5) + px(9), px(4), px(25) + px(9), px(4), two(yolk.rgb(255, 255, 0), yolk.rgb(0, 128, 255)), gradient.Extend.Clamp).unwrap()
+  a.translate(9, 4)
+  a.draw_rect(yolk.rect(0, 0, 20, 10), yolk.shaded(s1))
+  b.draw_rect(yolk.rect(9, 4, 29, 14), yolk.shaded(s2))
+  assert(same(a.into_surface(), b.into_surface()))
+}
+
+test "the stops of 64 are accepted and a hard stop switches at its offset" {
+  var s = List<yolk.Stop>.new()
+  for i in 0..limits.MAX_GRADIENT_STOPS { s.push(yolk.stop(i * 1000, yolk.rgb(i * 4 % 256, 0, 0))) }
+  assert(yolk.linear_gradient(0, 0, px(10), 0, s, gradient.Extend.Clamp).is_ok())
+  var h = List<yolk.Stop>.new()
+  h.push(yolk.stop(0, yolk.rgb(255, 0, 0)))
+  h.push(yolk.stop(32768, yolk.rgb(255, 0, 0)))
+  h.push(yolk.stop(32768, yolk.rgb(0, 255, 0)))
+  h.push(yolk.stop(65536, yolk.rgb(0, 255, 0)))
+  let sh = yolk.linear_gradient(0, 0, px(64), 0, h, gradient.Extend.Clamp).unwrap()
+  assert(sh.color_at(30, 0).r == 255 && sh.color_at(30, 0).g == 0)
+  assert(sh.color_at(34, 0).g == 255 && sh.color_at(34, 0).r == 0)
+}
+
+test "blend_pixel is blend_cover on one pixel, for every mode and several coverages" {
+  for m in 0..5 {
+    for cover in [0, 1, 37, 128, 200, 254, 255] {
+      for src_alpha in [0, 77, 255] {
+        var a = yolk.new_surface(3, 1).unwrap()
+        var b = yolk.new_surface(3, 1).unwrap()
+        a.clear(yolk.rgba(90, 40, 200, 150))
+        b.clear(yolk.rgba(90, 40, 200, 150))
+        let src = color.premultiply(yolk.rgba(250, 120, 10, src_alpha))
+        a.blend_cover(geom.rect(1, 0, 2, 1), src, mode_of(m), cover)
+        b.blend_pixel(1, 0, src, mode_of(m), cover)
+        assert(same(a, b))
+      }
+    }
+  }
+}
+
+// ---- clips ----
+
+test "a clip by the path of an aligned rectangle is clip_rect" {
+  for k in 0..6 {
+    var a = blank(48, 32)
+    var b = blank(48, 32)
+    let r = yolk.rect(3 + k, 2 + k, 30 + 3 * k, 20 + k)
+    a.clip_rect(r)
+    assert(b.clip_path(path.rect_path(r), path.FillRule.NonZero).is_ok())
+    assert(a.clip_bounds().left == b.clip_bounds().left && a.clip_bounds().bottom == b.clip_bounds().bottom)
+    let sh = yolk.radial_gradient(px(20), px(10), px(25), two(yolk.rgb(250, 250, 0), yolk.rgb(0, 0, 200)), gradient.Extend.Clamp).unwrap()
+    a.draw_rect(yolk.rect(0, 0, 48, 32), yolk.shaded(sh))
+    b.draw_rect(yolk.rect(0, 0, 48, 32), yolk.shaded(sh))
+    assert(a.fill_circle(px(24), px(16), px(13), yolk.paint(yolk.rgba(10, 200, 10, 140))).is_ok())
+    assert(b.fill_circle(px(24), px(16), px(13), yolk.paint(yolk.rgba(10, 200, 10, 140))).is_ok())
+    a.draw_line(0, 0, 47, 31, yolk.paint(yolk.rgb(0, 0, 0)).with_width(3))
+    b.draw_line(0, 0, 47, 31, yolk.paint(yolk.rgb(0, 0, 0)).with_width(3))
+    assert(same(a.into_surface(), b.into_surface()))
+  }
+}
+
+test "two clips intersect and a restore brings the first one back" {
+  var c = blank(40, 40)
+  assert(c.save().is_ok())
+  assert(c.clip_path(path.rect_path(yolk.rect(0, 0, 25, 40)), path.FillRule.NonZero).is_ok())
+  assert(c.clip_path(path.rect_path(yolk.rect(15, 0, 40, 40)), path.FillRule.NonZero).is_ok())
+  c.draw_rect(yolk.rect(0, 0, 40, 40), yolk.paint(yolk.rgb(255, 0, 0)))
+  assert(c.restore())
+  c.draw_rect(yolk.rect(0, 38, 40, 40), yolk.paint(yolk.rgb(0, 0, 255)))
+  let s = c.into_surface()
+  assert(s.stored(14, 5).unwrap().a == 0 && s.stored(25, 5).unwrap().a == 0)
+  assert(s.stored(15, 5).unwrap().r == 255 && s.stored(24, 5).unwrap().r == 255)
+  assert(s.stored(0, 39).unwrap().b == 255 && s.stored(39, 39).unwrap().b == 255)
+}
+
+test "a clip by a circle leaves partial coverage on its edge and nothing outside" {
+  var c = blank(40, 40)
+  assert(c.clip_path(path.circle_path_fixed(px(20), px(20), px(10)), path.FillRule.NonZero).is_ok())
+  c.draw_rect(yolk.rect(0, 0, 40, 40), yolk.paint(yolk.rgb(0, 0, 0)))
+  let s = c.into_surface()
+  assert(s.stored(20, 20).unwrap().a == 255)
+  assert(s.stored(1, 1).unwrap().a == 0 && s.stored(38, 38).unwrap().a == 0)
+  var partial = 0
+  for y in 0..40 {
+    for x in 0..40 {
+      let a = s.stored(x, y).unwrap().a
+      if a > 0 && a < 255 { partial = partial + 1 }
+    }
+  }
+  assert(partial > 20)
+  // the circle is symmetric
+  for y in 0..20 { for x in 0..20 { assert(s.stored(x, y).unwrap().a == s.stored(39 - x, y).unwrap().a) } }
+}
+
+test "a clip path under a translation clips where the translated path lies" {
+  var a = blank(40, 40)
+  var b = blank(40, 40)
+  a.translate(7, 5)
+  assert(a.clip_path(path.circle_path_fixed(px(10), px(10), px(8)), path.FillRule.NonZero).is_ok())
+  a.draw_rect(yolk.rect(-10, -10, 50, 50), yolk.paint(yolk.rgb(9, 99, 199)))
+  assert(b.clip_path(path.circle_path_fixed(px(17), px(15), px(8)), path.FillRule.NonZero).is_ok())
+  b.draw_rect(yolk.rect(0, 0, 40, 40), yolk.paint(yolk.rgb(9, 99, 199)))
+  assert(same(a.into_surface(), b.into_surface()))
+}
+
+test "two hundred clips in a row keep the memory of one mask" {
+  var c = blank(64, 64)
+  for i in 0..200 {
+    assert(c.clip_path(path.circle_path_fixed(px(32), px(32), px(30) - i * 20), path.FillRule.NonZero).is_ok())
+  }
+  assert(c.mask_memory() <= 64 * 64)
+  var d = blank(64, 64)
+  for i in 0..30 {
+    assert(d.save().is_ok())
+    assert(d.clip_path(path.circle_path_fixed(px(32), px(32), px(31) - i * 100), path.FillRule.NonZero).is_ok())
+  }
+  assert(d.mask_memory() <= 30 * 64 * 64)
+  for _ in 0..30 { assert(d.restore()) }
+  assert(d.mask_memory() == 0)
+}
+
+test "a clip that excludes everything draws nothing, drawing helpers included" {
+  var c = blank(16, 16)
+  assert(c.clip_path(path.rect_path(yolk.rect(100, 100, 120, 120)), path.FillRule.NonZero).is_ok())
+  c.clear(yolk.rgb(1, 2, 3))
+  c.draw_rect(yolk.rect(0, 0, 16, 16), yolk.paint(yolk.black()))
+  c.draw_line(0, 0, 15, 15, yolk.paint(yolk.black()))
+  assert(c.fill_circle(px(8), px(8), px(5), yolk.paint(yolk.black())).is_ok())
+  c.draw_image(yolk.new_surface(4, 4).unwrap(), 0, 0, yolk.image_paint())
+  let s = c.into_surface()
+  for i in 0..s.pixels.len() { assert(s.pixels.at(i).to_int() == 0) }
+}
+
+// ---- images ----
+
+fn pattern(w: Int, h: Int) -> yolk.Surface {
+  var s = yolk.new_surface(w, h).unwrap()
+  for y in 0..h {
+    for x in 0..w {
+      assert(s.set_stored(x, y, color.premultiply(yolk.rgba((x * 37 + y * 11) % 256, (x * 5 + y * 91) % 256, (x * 53) % 256, 100 + (x * 29 + y * 7) % 156))))
+    }
+  }
+  return s
+}
+
+test "drawing an image at scale one is a copy, with either sampling and through any entry point" {
+  let img = pattern(13, 9)
+  for kind in 0..5 {
+    var c = blank(20, 14)
+    let ip = if kind == 1 { yolk.image_paint().with_sampling(image.Sampling.Bilinear) } else { yolk.image_paint() }
+    if kind == 0 || kind == 1 {
+      c.draw_image(img, 3, 2, ip)
+    } else if kind == 2 {
+      c.draw_image_rect(img, yolk.rect(3, 2, 16, 11), ip)
+    } else if kind == 3 {
+      c.draw_image_part(img, img.bounds(), yolk.rect(3, 2, 16, 11), yolk.image_paint().with_sampling(image.Sampling.Bilinear))
+    } else {
+      let m = geom.translate(px(3), px(2))
+      assert(c.draw_image_matrix(img, m, ip).is_ok())
+    }
+    let out = c.into_surface()
+    for y in 0..9 {
+      for x in 0..13 {
+        let a = out.stored(x + 3, y + 2).unwrap()
+        let b = img.stored(x, y).unwrap()
+        assert(a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a)
+      }
+    }
+    assert(out.stored(2, 2).unwrap().a == 0 && out.stored(16, 5).unwrap().a == 0 && out.stored(5, 11).unwrap().a == 0)
+  }
+}
+
+test "a quarter turn is an exact transposition" {
+  let img = pattern(8, 6)
+  var c = blank(12, 12)
+  // (u, v) -> (6 - v, u): a quarter turn that lands on pixel centres
+  let m = geom.translate(px(6), 0).concat(geom.rotate(90 * 65536))
+  assert(c.draw_image_matrix(img, m, yolk.image_paint()).is_ok())
+  let out = c.into_surface()
+  for v in 0..6 {
+    for u in 0..8 {
+      let a = out.stored(5 - v, u).unwrap()
+      let b = img.stored(u, v).unwrap()
+      assert(a.r == b.r && a.a == b.a)
+    }
+  }
+}
+
+test "enlarging by a whole factor repeats every texel in nearest sampling" {
+  let img = pattern(5, 4)
+  var c = blank(20, 16)
+  c.draw_image_rect(img, yolk.rect(0, 0, 20, 16), yolk.image_paint())
+  let out = c.into_surface()
+  for y in 0..16 { for x in 0..20 {
+    let a = out.stored(x, y).unwrap()
+    let b = img.stored(x / 4, y / 4).unwrap()
+    assert(a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a)
+  } }
+}
+
+test "bilinear sampling of a flat image is flat and never leaves the range of its texels" {
+  var c = blank(16, 16)
+  c.clear(yolk.rgb(10, 20, 30))
+  var flat = blank(3, 3)
+  flat.clear(yolk.rgb(200, 100, 50))
+  let img = flat.into_surface()
+  var d = blank(40, 40)
+  d.draw_image_rect(img, yolk.rect(1, 1, 37, 31), yolk.image_paint().with_sampling(image.Sampling.Bilinear))
+  let out = d.into_surface()
+  for y in 1..31 { for x in 1..37 {
+    let p = out.stored(x, y).unwrap()
+    assert(p.r == 200 && p.g == 100 && p.b == 50 && p.a == 255)
+  } }
+  let _ = c.into_surface()
+}
+
+test "opacity scales the image: zero draws nothing and full is the plain draw" {
+  let img = pattern(6, 6)
+  var a = blank(10, 10)
+  a.draw_image(img, 1, 1, yolk.image_paint().with_opacity(0))
+  let z = a.into_surface()
+  for i in 0..z.pixels.len() { assert(z.pixels.at(i).to_int() == 0) }
+  var b = blank(10, 10)
+  var c = blank(10, 10)
+  b.draw_image(img, 1, 1, yolk.image_paint().with_opacity(255))
+  c.draw_image(img, 1, 1, yolk.image_paint())
+  assert(same(b.into_surface(), c.into_surface()))
+  var d = blank(10, 10)
+  d.draw_image(img, 1, 1, yolk.image_paint().with_opacity(128))
+  let h = d.into_surface()
+  assert(h.stored(2, 2).unwrap().a <= (img.stored(1, 1).unwrap().a + 1) / 2 + 1)
+}
+
+test "an image that lies outside the clip or the surface draws nothing" {
+  let img = pattern(6, 6)
+  var c = blank(10, 10)
+  c.draw_image(img, 50, 50, yolk.image_paint())
+  c.draw_image(img, -50, -50, yolk.image_paint())
+  c.draw_image(img, -4000000, 9, yolk.image_paint())
+  c.draw_image_rect(img, yolk.rect(3, 3, 3, 9), yolk.image_paint())
+  c.draw_image_part(img, yolk.rect(10, 10, 20, 20), yolk.rect(0, 0, 10, 10), yolk.image_paint())
+  c.clip_rect(yolk.rect(0, 0, 3, 3))
+  c.draw_image(img, 5, 5, yolk.image_paint())
+  let s = c.into_surface()
+  for i in 0..s.pixels.len() { assert(s.pixels.at(i).to_int() == 0) }
+}
+
+test "a huge image drawn very small costs the destination, not the source" {
+  var big = yolk.new_surface(8192, 4096).unwrap()
+  big.clear(yolk.rgb(7, 70, 170))
+  var c = blank(6, 6)
+  c.draw_image_rect(big, yolk.rect(1, 1, 5, 5), yolk.image_paint().with_sampling(image.Sampling.Bilinear))
+  let s = c.into_surface()
+  assert(s.stored(2, 2).unwrap().b == 170 && s.stored(0, 0).unwrap().a == 0)
+}
+
+// ---- blurs and shadows ----
+
+test "a blur of radius zero is the identity and a blur keeps the light of a plane inside it" {
+  let img = pattern(11, 7)
+  assert(same(shadow.blur(img, 0).unwrap(), img))
+  var plane = List<UInt8>.new()
+  for _ in 0..30 * 30 { plane.push(0u8) }
+  for y in 12..18 { for x in 12..18 { plane.set(y * 30 + x, 255u8) } }
+  let out = shadow.blur_plane(plane, 30, 30, 3).unwrap()
+  var before = 0
+  var after = 0
+  for i in 0..900 {
+    before = before + plane.at(i).to_int()
+    after = after + out.at(i).to_int()
+  }
+  assert(after > before - before / 20 && after < before + before / 20)
+  assert(out.at(15 * 30 + 15).to_int() > out.at(15 * 30 + 21).to_int())
+  assert(out.at(0).to_int() == 0)
+}
+
+test "a blurred flat plane stays flat away from the edges, and a blur is symmetric" {
+  var plane = List<UInt8>.new()
+  for _ in 0..40 * 40 { plane.push(200u8) }
+  let out = shadow.blur_plane(plane, 40, 40, 2).unwrap()
+  assert(out.at(20 * 40 + 20).to_int() == 200)
+  var dot = List<UInt8>.new()
+  for _ in 0..21 * 21 { dot.push(0u8) }
+  dot.set(10 * 21 + 10, 255u8)
+  let o = shadow.blur_plane(dot, 21, 21, 4).unwrap()
+  for k in 0..8 {
+    assert(o.at(10 * 21 + 10 + k) == o.at(10 * 21 + 10 - k))
+    assert(o.at((10 + k) * 21 + 10) == o.at((10 - k) * 21 + 10))
+    // rows are blurred before columns, so the two axes agree only up to rounding
+    let d = o.at(10 * 21 + 10 + k).to_int() - o.at((10 + k) * 21 + 10).to_int()
+    assert(d >= -2 && d <= 2)
+  }
+}
+
+test "a drop shadow is darker under the shape and fades out around it" {
+  var c = blank(60, 50)
+  c.clear(yolk.rgb(255, 255, 255))
+  assert(c.draw_shadow_rect(yolk.rect(20, 15, 40, 35), 0, 0, 4, yolk.rgba(0, 0, 0, 255)).is_ok())
+  let s = c.into_surface()
+  let centre = s.stored(30, 25).unwrap().r
+  let edge = s.stored(20, 25).unwrap().r
+  let outside = s.stored(12, 25).unwrap().r
+  let far = s.stored(2, 2).unwrap().r
+  assert(centre < edge && edge < outside && outside < far && far == 255)
+}

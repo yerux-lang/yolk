@@ -1,0 +1,218 @@
+// Negative tests for the caps of phase 3: every one must answer Err (or draw nothing), never panic, hang or reserve
+// memory first. The caps are the constants of limits.yx.
+import geom
+import gradient
+import limits
+import path
+import shadow
+import image
+import yolk
+
+fn px(n: Int) -> Int { return n * 256 }
+
+fn blank() -> yolk.Canvas { return yolk.canvas(yolk.new_surface(32, 32).unwrap()) }
+
+fn untouched(s: view yolk.Surface) -> Bool {
+  for i in 0..s.pixels.len() { if s.pixels.at(i).to_int() != 0 { return false } }
+  return true
+}
+
+fn says<T>(r: Result<T, String>, word: view String) -> Bool {
+  match r {
+    Ok(_) => { return false }
+    Err(e) => {
+      if !e.contains(word) { print("wanted '{word}' in: {e}") }
+      return e.contains(word)
+    }
+  }
+}
+
+fn white() -> yolk.Color { return yolk.rgb(255, 255, 255) }
+
+fn stops(n: Int) -> List<yolk.Stop> {
+  var s = List<yolk.Stop>.new()
+  for i in 0..n { s.push(yolk.stop(i * 100, yolk.rgb(i % 256, 0, 0))) }
+  return s
+}
+
+test "the phase 3 caps are the documented ones" {
+  assert(limits.MAX_GRADIENT_STOPS == 64 && limits.MAX_CLIP_MASK_BYTES == 67108864)
+  assert(limits.MAX_TRANSFORM_TERM == 4194304 && limits.MAX_BLUR_RADIUS == 128 && limits.MAX_BLUR_PIXELS == 4194304)
+  // a mask of the biggest surface fits twice and not three times
+  assert(2 * limits.MAX_SURFACE_PIXELS == limits.MAX_CLIP_MASK_BYTES)
+}
+
+test "gradients with no stops, too many stops, stops out of order or out of range are refused" {
+  assert(says(yolk.linear_gradient(0, 0, px(9), 0, stops(0), gradient.Extend.Clamp), "at least one"))
+  assert(says(yolk.linear_gradient(0, 0, px(9), 0, stops(limits.MAX_GRADIENT_STOPS + 1), gradient.Extend.Clamp), "stops"))
+  assert(says(yolk.radial_gradient(0, 0, px(9), stops(1000), gradient.Extend.Repeat), "stops"))
+  assert(yolk.linear_gradient(0, 0, px(9), 0, stops(limits.MAX_GRADIENT_STOPS), gradient.Extend.Clamp).is_ok())
+  var back = stops(3)
+  back.push(yolk.stop(5, white()))
+  assert(says(yolk.linear_gradient(0, 0, px(9), 0, back, gradient.Extend.Clamp), "precedes"))
+  var high = stops(2)
+  high.push(gradient.Stop { offset: 65537, color: white() })
+  assert(says(yolk.linear_gradient(0, 0, px(9), 0, high, gradient.Extend.Clamp), "offset"))
+  var low = stops(2)
+  low.push(gradient.Stop { offset: -1, color: white() })
+  assert(says(yolk.linear_gradient(0, 0, px(9), 0, low, gradient.Extend.Clamp), "offset"))
+  var bad = List<yolk.Stop>.new()
+  bad.push(gradient.Stop { offset: 0, color: color_with(300) })
+  assert(says(yolk.linear_gradient(0, 0, px(9), 0, bad, gradient.Extend.Clamp), "255"))
+  var neg = List<yolk.Stop>.new()
+  neg.push(gradient.Stop { offset: 0, color: color_with(-4) })
+  assert(says(yolk.linear_gradient(0, 0, px(9), 0, neg, gradient.Extend.Clamp), "negative"))
+}
+
+fn color_with(r: Int) -> yolk.Color {
+  var c = yolk.rgb(1, 2, 3)
+  c.r = r
+  return c
+}
+
+test "degenerate gradient geometry is refused" {
+  assert(says(yolk.linear_gradient(px(3), px(3), px(3), px(3), stops(2), gradient.Extend.Clamp), "two different"))
+  assert(says(yolk.radial_gradient(0, 0, 0, stops(2), gradient.Extend.Clamp), "positive"))
+  assert(says(yolk.radial_gradient(0, 0, -5, stops(2), gradient.Extend.Clamp), "positive"))
+  assert(says(yolk.radial_gradient(0, 0, 9223372036854775807, stops(2), gradient.Extend.Clamp), "radius"))
+}
+
+test "extreme gradient geometry is clamped and drawing with it is safe" {
+  let big = 9223372036854775807
+  let shaders = [
+    yolk.linear_gradient(-big, -big, big, big, stops(5), gradient.Extend.Repeat).unwrap(),
+    yolk.linear_gradient(0, 0, 1, 0, stops(5), gradient.Extend.Mirror).unwrap(),
+    yolk.linear_gradient(big, 0, -big, 1, stops(5), gradient.Extend.Clamp).unwrap(),
+    yolk.radial_gradient(big, -big, 1, stops(5), gradient.Extend.Repeat).unwrap(),
+    yolk.radial_gradient(0, 0, gradient.MAX_SHADER_COORD, stops(5), gradient.Extend.Mirror).unwrap(),
+  ]
+  for sh in shaders {
+    var c = blank()
+    c.translate(big, -big)
+    c.draw_rect(yolk.rect(-big, -big, big, big), yolk.shaded(sh))
+    c.translate(-big, big)
+    c.translate(5, 5)
+    c.draw_rect(yolk.rect(-big, -big, big, big), yolk.shaded(sh))
+    assert(c.fill_circle(px(8), px(8), px(6), yolk.shaded(sh)).is_ok())
+    let s = c.into_surface()
+    for i in 0..s.width * s.height {
+      let a = s.pixels.at(i * 4 + 3).to_int()
+      for k in 0..3 { assert(s.pixels.at(i * 4 + k).to_int() <= a) }
+    }
+  }
+}
+
+test "a clip masks budget of two full-size masks is kept and the third is refused" {
+  var c = yolk.canvas(yolk.new_surface(8192, 4096).unwrap())
+  let whole = path.oval_path(yolk.rect(0, 0, 8192, 4096))
+  assert(c.save().is_ok())
+  assert(c.clip_path(whole, path.FillRule.NonZero).is_ok())
+  assert(c.mask_memory() == 33554432)
+  assert(c.save().is_ok())
+  assert(c.clip_path(whole, path.FillRule.NonZero).is_ok())
+  assert(c.mask_memory() == 67108864)
+  assert(c.save().is_ok())
+  let before = c.clip_bounds()
+  assert(says(c.clip_path(whole, path.FillRule.NonZero), "clip masks"))
+  assert(c.mask_memory() == 67108864)
+  assert(c.clip_bounds().right == before.right && c.clip_bounds().bottom == before.bottom)
+  assert(c.restore())
+  assert(c.restore())
+  assert(c.mask_memory() == 33554432)
+  assert(c.restore())
+  assert(c.mask_memory() == 0)
+}
+
+test "a clip with a malformed or too long path is refused and leaves the clip alone" {
+  var c = blank()
+  c.clip_rect(yolk.rect(2, 2, 20, 20))
+  var p = path.Path { verbs: List<path.Verb>.new(), points: List<geom.Point>.new() }
+  p.verbs.push(path.Verb.Line)
+  p.points.push(geom.Point { x: 5, y: 5 })
+  assert(says(c.clip_path(p, path.FillRule.NonZero), "move_to"))
+  var many = path.Path { verbs: List<path.Verb>.new(), points: List<geom.Point>.new() }
+  for _ in 0..limits.MAX_PATH_VERBS + 1 { many.verbs.push(path.Verb.Close) }
+  assert(says(c.clip_path(many, path.FillRule.NonZero), "verbs"))
+  var b = path.builder()
+  b.move_to(-1000000000, -1000000000)
+  for i in 0..1100 {
+    b.cubic_to(1000000000, -1000000000 + i, -1000000000, 1000000000 - i, 1000000000, 1000000000)
+    b.cubic_to(-1000000000, 1000000000, 1000000000, -1000000000, -1000000000, -1000000000)
+  }
+  assert(says(c.clip_path(b.finish().unwrap(), path.FillRule.NonZero), "edges"))
+  assert(c.clip_bounds().left == 2 && c.clip_bounds().right == 20 && c.mask_memory() == 0)
+  c.draw_rect(yolk.rect(0, 0, 32, 32), yolk.paint(yolk.black()))
+  let s = c.into_surface()
+  assert(s.stored(2, 2).unwrap().a == 255 && s.stored(19, 19).unwrap().a == 255 && s.stored(20, 20).unwrap().a == 0)
+}
+
+test "saving past the depth cap with masks in force is refused and restore unwinds the masks" {
+  var c = blank()
+  var depth = 0
+  for i in 0..limits.MAX_SAVE_DEPTH {
+    assert(c.save().is_ok())
+    assert(c.clip_path(path.circle_path_fixed(px(16), px(16), px(15) - i * 30), path.FillRule.NonZero).is_ok())
+    depth = depth + 1
+  }
+  assert(c.save().is_err())
+  for _ in 0..depth { assert(c.restore()) }
+  assert(!c.restore())
+  assert(c.mask_memory() == 0)
+  c.draw_rect(yolk.rect(0, 0, 32, 32), yolk.paint(yolk.black()))
+  let s = c.into_surface()
+  assert(s.stored(0, 0).unwrap().a == 255 && s.stored(31, 31).unwrap().a == 255)
+}
+
+test "image transforms that are too large, singular, too small or out of range are refused" {
+  let img = yolk.new_surface(8, 8).unwrap()
+  var c = blank()
+  let ip = yolk.image_paint()
+  var big = geom.scale(4194305, 65536)
+  assert(says(c.draw_image_matrix(img, big, ip), "term"))
+  assert(says(c.draw_image_matrix(img, geom.Matrix { a: 0, b: 0, c: 0, d: 0, e: 0, f: 0 }, ip), "inverted"))
+  assert(says(c.draw_image_matrix(img, geom.Matrix { a: 65536, b: 65536, c: 65536, d: 65536, e: 0, f: 0 }, ip), "inverted"))
+  assert(says(c.draw_image_matrix(img, geom.scale(200, 200), ip), "256th"))
+  assert(says(c.draw_image_matrix(img, geom.translate(geom.FIXED_LIMIT, 0), ip), "range"))
+  assert(says(c.draw_image_matrix(img, geom.Matrix { a: 9223372036854775807, b: 0, c: 0, d: 9223372036854775807, e: 0, f: 0 }, ip), "term"))
+  assert(untouched(c.into_surface()))
+}
+
+test "the largest scale of an image transform is drawn through the clip only" {
+  var img = yolk.new_surface(8192, 4096).unwrap()
+  img.clear(yolk.rgb(250, 10, 10))
+  var c = blank()
+  let m = geom.scale(4194304, 4194304)
+  assert(c.draw_image_matrix(img, m, yolk.image_paint().with_sampling(image.Sampling.Bilinear)).is_ok())
+  let s = c.into_surface()
+  assert(s.stored(0, 0).unwrap().r == 250 && s.stored(31, 31).unwrap().r == 250)
+}
+
+test "blur radius, size and plane length are checked before anything is reserved" {
+  var plane = List<UInt8>.new()
+  for _ in 0..16 { plane.push(1u8) }
+  assert(says(shadow.blur_plane(plane, 4, 4, -1), "radius"))
+  assert(says(shadow.blur_plane(plane, 4, 4, limits.MAX_BLUR_RADIUS + 1), "radius"))
+  assert(says(shadow.blur_plane(plane, 4, 4, 9223372036854775807), "radius"))
+  assert(says(shadow.blur_plane(plane, 5, 4, 1), "bytes"))
+  assert(says(shadow.blur_plane(plane, 0, 16, 1), "empty"))
+  assert(says(shadow.blur_plane(plane, 4194305, 1, 1), "pixels"))
+  assert(says(shadow.blur_plane(plane, 9223372036854775807, 9223372036854775807, 1), "pixels"))
+  assert(shadow.blur_plane(plane, 4, 4, limits.MAX_BLUR_RADIUS).is_ok())
+  let huge = yolk.new_surface(8192, 4096).unwrap()
+  assert(says(yolk.blur(huge, 3), "pixels"))
+}
+
+test "a shadow of a huge shape or with a bad radius is refused and draws nothing" {
+  var c = blank()
+  let giant = path.rect_path(yolk.rect(0, 0, 5000, 5000))
+  assert(says(c.draw_shadow(giant, path.FillRule.NonZero, 0, 0, 4, yolk.black()), "pixels"))
+  let small = path.rect_path(yolk.rect(4, 4, 12, 12))
+  assert(says(c.draw_shadow(small, path.FillRule.NonZero, 0, 0, -3, yolk.black()), "radius"))
+  assert(says(c.draw_shadow(small, path.FillRule.NonZero, 0, 0, 129, yolk.black()), "radius"))
+  var huge = path.builder()
+  huge.move_to(-9223372036854775807, -9223372036854775807)
+  huge.line_to(9223372036854775807, 0)
+  huge.line_to(0, 9223372036854775807)
+  assert(says(c.draw_shadow(huge.finish().unwrap(), path.FillRule.NonZero, 0, 0, 2, yolk.black()), "pixels"))
+  assert(untouched(c.into_surface()))
+}

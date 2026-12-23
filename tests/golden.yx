@@ -2,6 +2,7 @@
 //   YOLK_UPDATE_GOLDENS=1 yerux test tests/golden.yx
 import pathscenes
 import scenes
+import scenes3
 
 test "golden solid" { scenes.check_golden("solid", scenes.scene_solid()) }
 test "golden rects" { scenes.check_golden("rects", scenes.scene_rects()) }
@@ -34,3 +35,27 @@ test "golden path dots" { scenes.check_golden("path_dots", pathscenes.scene_dots
 test "golden path transform" { scenes.check_golden("path_transform", pathscenes.scene_transform()) }
 test "golden path blend aa" { scenes.check_golden("path_blend_aa", pathscenes.scene_blend_aa()) }
 test "golden path clipped path" { scenes.check_golden("path_clipped_path", pathscenes.scene_clipped_path()) }
+
+test "golden g3 linear clamp" { scenes.check_golden("g3_linear_clamp", scenes3.scene_linear_clamp()) }
+test "golden g3 linear diagonal" { scenes.check_golden("g3_linear_diagonal", scenes3.scene_linear_diagonal()) }
+test "golden g3 linear repeat" { scenes.check_golden("g3_linear_repeat", scenes3.scene_linear_repeat()) }
+test "golden g3 linear mirror" { scenes.check_golden("g3_linear_mirror", scenes3.scene_linear_mirror()) }
+test "golden g3 linear hard stops" { scenes.check_golden("g3_linear_hard_stops", scenes3.scene_linear_hard_stops()) }
+test "golden g3 linear alpha" { scenes.check_golden("g3_linear_alpha", scenes3.scene_linear_alpha()) }
+test "golden g3 radial clamp" { scenes.check_golden("g3_radial_clamp", scenes3.scene_radial_clamp()) }
+test "golden g3 radial repeat" { scenes.check_golden("g3_radial_repeat", scenes3.scene_radial_repeat()) }
+test "golden g3 radial mirror" { scenes.check_golden("g3_radial_mirror", scenes3.scene_radial_mirror()) }
+test "golden g3 gradient stroke" { scenes.check_golden("g3_gradient_stroke", scenes3.scene_gradient_stroke()) }
+test "golden g3 gradient blend translate" { scenes.check_golden("g3_gradient_blend_translate", scenes3.scene_gradient_blend_translate()) }
+test "golden g3 clip circle" { scenes.check_golden("g3_clip_circle", scenes3.scene_clip_circle()) }
+test "golden g3 clip nested" { scenes.check_golden("g3_clip_nested", scenes3.scene_clip_nested()) }
+test "golden g3 clip evenodd" { scenes.check_golden("g3_clip_evenodd", scenes3.scene_clip_evenodd()) }
+test "golden g3 clip restore" { scenes.check_golden("g3_clip_restore", scenes3.scene_clip_restore()) }
+test "golden g3 clip lines and oval" { scenes.check_golden("g3_clip_lines_and_oval", scenes3.scene_clip_lines_and_oval()) }
+test "golden g3 image nearest" { scenes.check_golden("g3_image_nearest", scenes3.scene_image_nearest()) }
+test "golden g3 image bilinear" { scenes.check_golden("g3_image_bilinear", scenes3.scene_image_bilinear()) }
+test "golden g3 image down" { scenes.check_golden("g3_image_down", scenes3.scene_image_down()) }
+test "golden g3 image rotated" { scenes.check_golden("g3_image_rotated", scenes3.scene_image_rotated()) }
+test "golden g3 image opacity" { scenes.check_golden("g3_image_opacity", scenes3.scene_image_opacity()) }
+test "golden g3 image part clipped" { scenes.check_golden("g3_image_part_clipped", scenes3.scene_image_part_clipped()) }
+test "golden g3 shadows" { scenes.check_golden("g3_shadows", scenes3.scene_shadows()) }
