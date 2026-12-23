@@ -1,0 +1,586 @@
+// Phase 4 properties: the font reader, glyph outlines and masks, the glyph cache, text layout and drawing. Fonts are
+// tests/fonts/tiny.ttf (made by tools/make_test_fonts.py: every glyph has a known shape) and the subset of a real font.
+import blend
+import font
+import gradient
+import geom
+import glyph
+import glyphcache
+import limits
+import path
+import text
+import yolk
+
+fn tiny() -> font.Font { return font.load("tests/fonts/tiny.ttf").unwrap() }
+
+fn sans() -> font.Font { return font.load("tests/fonts/sans-subset.ttf").unwrap() }
+
+fn blank(w: Int, h: Int) -> yolk.Canvas { return yolk.canvas(yolk.new_surface(w, h).unwrap()) }
+
+fn black() -> yolk.Paint { return yolk.paint(yolk.black()) }
+
+fn same(a: view yolk.Surface, b: view yolk.Surface) -> Bool { return yolk.diff(a, b, 0).is_match() }
+
+fn new_cache() -> glyphcache.GlyphCache { return glyphcache.glyph_cache(limits.MIN_GLYPH_CACHE_BYTES).unwrap() }
+
+fn ink(s: view yolk.Surface) -> Int {
+  var n = 0
+  for i in 0..s.width * s.height { n = n + s.pixels.at(i * 4 + 3).to_int() }
+  return n
+}
+
+// the horizontal extent of the pixels with alpha above zero: (first column, one past the last), or (-1, -1)
+fn extent(s: view yolk.Surface) -> List<Int> {
+  var lo = 0 - 1
+  var hi = 0 - 1
+  for x in 0..s.width {
+    for y in 0..s.height {
+      if s.pixels.at((y * s.width + x) * 4 + 3).to_int() > 0 {
+        if lo < 0 { lo = x }
+        hi = x + 1
+        break
+      }
+    }
+  }
+  var r = List<Int>.new()
+  r.push(lo)
+  r.push(hi)
+  return r
+}
+
+// ---- the font reader ----
+
+test "the real font reads: metrics, character map, advances and kerning" {
+  let f = sans()
+  assert(f.em() == 2048)
+  assert(f.ascender() == 1854)
+  assert(f.descender() == 0 - 434)
+  assert(f.glyphs() == 213)
+  assert(f.has_kerning())
+  let a = f.glyph_index(65)
+  let v = f.glyph_index(86)
+  assert(a != 0 && v != 0 && a != v)
+  assert(f.advance(a) == 1366)
+  assert(f.kerning(a, v) == 0 - 152)
+  assert(f.kerning(v, a) < 0)
+  // Latin-1 and punctuation are there, Chinese is not
+  assert(f.has_glyph(233) && f.has_glyph(8364) && f.has_glyph(8230) && f.has_glyph(255))
+  assert(!f.has_glyph(20013))
+  assert(f.glyph_index(20013) == 0)
+  // not a scalar value
+  assert(f.glyph_index(0 - 1) == 0 && f.glyph_index(55296) == 0 && f.glyph_index(1114112) == 0)
+  // a missing glyph still has an advance (the one of glyph 0)
+  assert(f.advance(0 - 5) == f.advance(0) && f.advance(100000) == f.advance(0))
+}
+
+test "the tiny font: format 4 and format 12 maps agree, short and long loca, fewer metrics than glyphs" {
+  let a = tiny()
+  let b = font.load("tests/fonts/tiny12.ttf").unwrap()
+  for cp in 32..71 { assert(a.glyph_index(cp) == b.glyph_index(cp)) }
+  assert(a.glyph_index(65) == 2 && a.glyph_index(70) == 7 && a.glyph_index(32) == 1)
+  assert(a.glyph_index(128512) == 0)
+  assert(b.glyph_index(128512) == 7)
+  assert(a.advance(5) == 800)
+  // tiny12 has three horizontal metrics: glyphs 3 and up repeat the advance of glyph 2
+  assert(b.advance(2) == 700 && b.advance(3) == 700 && b.advance(7) == 700)
+  assert(a.kerning(2, 3) == 0 - 80 && a.kerning(2, 2) == 0 - 40 && a.kerning(3, 2) == 25 && a.kerning(3, 3) == 0)
+  assert(b.has_kerning() && b.kerning(2, 3) == 0 - 80)
+}
+
+test "outlines: a simple glyph, implied on-curve points, a composite with scale, 2 by 2 matrix and nesting" {
+  let f = tiny()
+  let tri = f.outline(2).unwrap()
+  assert(tri.xs.len() == 3 && tri.ends.len() == 1 && tri.ends.at(0) == 2)
+  assert(tri.xs.at(1) == 250 && tri.ys.at(1) == 700)
+  let leaf = f.outline(4).unwrap()
+  assert(leaf.xs.len() == 3 && !leaf.on.at(0) && !leaf.on.at(1) && leaf.on.at(2))
+  assert(f.outline(1).unwrap().xs.is_empty())
+  // glyph 5 = A at half size, B scaled (1, 0.5) and shifted, C through a matrix that swaps the axes
+  let d = f.outline(5).unwrap()
+  assert(d.xs.len() == 3 + 4 + 3 && d.ends.len() == 3)
+  assert(d.xs.at(0) == 0 && d.xs.at(1) == 125 && d.ys.at(1) == 350 && d.xs.at(2) == 250)
+  assert(d.xs.at(4) == 300 && d.ys.at(4) == 100 + 350)
+  assert(d.ends.at(0) == 2 && d.ends.at(1) == 6 && d.ends.at(2) == 9)
+  // glyph 6 = D shifted by 50 plus A: composites inside composites
+  let e = f.outline(6).unwrap()
+  assert(e.xs.len() == 10 + 3 && e.xs.at(0) == 50 && e.xs.at(10) == 0)
+  assert(f.outline(0 - 1).is_err() && f.outline(8).is_err())
+}
+
+// ---- glyph paths and masks ----
+
+test "a square glyph at an aligned size is an exact rectangle of full coverage" {
+  let f = tiny()
+  // the square spans x 100..500 and y 0..700 of 1000 units; at 100 pixels per em that is 10..50 by 0..70
+  let m = glyph.rasterize(f, 0, 100, 0).unwrap()
+  assert(m.left == 10 && m.top == 0 - 70 && m.width == 40 && m.height == 70)
+  for i in 0..m.data.len() { assert(m.data.at(i).to_int() == 255) }
+  // half a pixel to the right: the left and right columns are half covered
+  let h = glyph.rasterize(f, 0, 100, 2).unwrap()
+  assert(h.width == 41 && h.left == 10)
+  assert(h.data.at(0).to_int() == 128 && h.data.at(40).to_int() == 128 && h.data.at(1).to_int() == 255)
+  // the space has no mask
+  assert(glyph.rasterize(f, 1, 100, 0).unwrap().width == 0)
+}
+
+test "the ring has a hole: the counter is not filled" {
+  let f = tiny()
+  let m = glyph.rasterize(f, 7, 100, 0).unwrap()
+  assert(m.width == 60 && m.height == 70)
+  // the centre of the hole: x 150..450 and y 150..550 of the outline
+  let cx = 30
+  let cy = 70 - 35
+  assert(m.data.at(cy * m.width + cx).to_int() == 0)
+  assert(m.data.at(2 * m.width + 2).to_int() == 255)
+}
+
+test "a contour of off-curve points has an implied start and stays inside the box of its points" {
+  let f = tiny()
+  let o = f.outline(3).unwrap()
+  let p = glyph.outline_path(o, 1000, 100, 0).unwrap()
+  // move, four quadratic curves and a close
+  assert(p.verbs.len() == 6)
+  assert(path.check(p).is_ok())
+  let m = glyph.rasterize(f, 3, 100, 0).unwrap()
+  var sum = 0
+  for i in 0..m.data.len() { sum = sum + m.data.at(i).to_int() }
+  // the curve is round: it covers more than the triangle of the control polygon and less than its box
+  assert(sum > 255 * 50 * 70 / 2 && sum < 255 * 50 * 70)
+}
+
+test "a glyph mask is the same on every call and a sub-pixel step of four is a whole pixel" {
+  let f = sans()
+  let g = f.glyph_index(103)
+  let a = glyph.rasterize(f, g, 40, 1).unwrap()
+  let b = glyph.rasterize(f, g, 40, 1).unwrap()
+  assert(a.width == b.width && a.height == b.height && a.left == b.left)
+  for i in 0..a.data.len() { assert(a.data.at(i) == b.data.at(i)) }
+  assert(glyph.rasterize(f, g, 40, 4).is_err() && glyph.rasterize(f, g, 40, 0 - 1).is_err())
+  assert(glyph.rasterize(f, g, 0, 0).is_err() && glyph.rasterize(f, g, limits.MAX_FONT_SIZE + 1, 0).is_err())
+  assert(glyph.rasterize(f, g, limits.MAX_FONT_SIZE, 0).is_ok())
+}
+
+// ---- layout and measurement ----
+
+fn advances_of(f: view font.Font, s: view String, size: Int, kern: Bool) -> Int {
+  var total = 0
+  var prev = 0 - 1
+  for i in 0..s.len() {
+    let g = f.glyph_index(s.byte(i))
+    if kern && prev >= 0 { total = total + glyph.scale_signed(f.kerning(prev, g), size, f.em()) }
+    total = total + glyph.scale_fixed(f.advance(g), size, f.em())
+    prev = g
+  }
+  return total
+}
+
+test "the width of a line is the sum of the advances, with and without kerning" {
+  let f = sans()
+  var words = List<String>.new()
+  words.push(String.from("AVATAR"))
+  words.push(String.from("Hello, World!"))
+  words.push(String.from("fi"))
+  words.push(String.from("The quick brown fox"))
+  words.push(String.from("To Wa Yo"))
+  for k in 0..words.len() {
+    for size in 8..60 {
+      let w = words.at(k)
+      let plain = text.measure(f, w, text.style(size).with_kerning(false)).unwrap()
+      assert(plain.width == advances_of(f, w, size, false))
+      let kerned = text.measure(f, w, text.style(size)).unwrap()
+      assert(kerned.width == advances_of(f, w, size, true))
+      assert(kerned.lines == 1)
+    }
+  }
+  // kerning pulls AV together
+  let a = text.measure(f, "AV", text.style(32)).unwrap().width
+  let b = text.measure(f, "AV", text.style(32).with_kerning(false)).unwrap().width
+  assert(a < b)
+}
+
+test "doubling the size doubles the measures exactly when the units divide, and within one unit per glyph otherwise" {
+  let f = sans()
+  let s = String.from("Hello, World! AVATAR To")
+  let st16 = text.measure(f, s, text.style(16)).unwrap()
+  let st32 = text.measure(f, s, text.style(32)).unwrap()
+  assert(st32.width == 2 * st16.width)
+  assert(st32.height == 2 * st16.height || st32.height - 2 * st16.height <= 3)
+  for size in 7..60 {
+    let one = text.measure(f, s, text.style(size)).unwrap().width
+    let two = text.measure(f, s, text.style(2 * size)).unwrap().width
+    let diff = two - 2 * one
+    assert(diff <= s.len() && diff >= 0 - s.len())
+  }
+  let m1 = text.font_metrics(f, 16).unwrap()
+  let m2 = text.font_metrics(f, 32).unwrap()
+  assert(m2.ascent - 2 * m1.ascent <= 1 && 2 * m1.ascent - m2.ascent <= 1)
+  assert(m2.descent - 2 * m1.descent <= 1 && 2 * m1.descent - m2.descent <= 1)
+  assert(m1.line_height == m1.ascent + m1.descent + m1.gap)
+}
+
+test "lines: line feed, carriage return and both count once; a final break adds an empty line" {
+  let f = tiny()
+  let st = text.style(20)
+  assert(text.measure(f, "", st).unwrap().lines == 1)
+  assert(text.measure(f, "AB", st).unwrap().lines == 1)
+  assert(text.measure(f, "A\nB", st).unwrap().lines == 2)
+  assert(text.measure(f, "A\r\nB", st).unwrap().lines == 2)
+  assert(text.measure(f, "A\rB", st).unwrap().lines == 2)
+  assert(text.measure(f, "A\n", st).unwrap().lines == 2)
+  assert(text.measure(f, "A\n\nB", st).unwrap().lines == 3)
+  let l = text.layout(f, "AB\nA", st).unwrap()
+  assert(l.line_count == 2 && l.line_widths.len() == 2)
+  assert(l.line_widths.at(1) < l.line_widths.at(0) && l.width == l.line_widths.at(0))
+  assert(l.height == 2 * l.line_height)
+  let tall = text.layout(f, "A\nA", st.with_line_height(40)).unwrap()
+  assert(tall.line_height == 40 && tall.height == 80)
+}
+
+test "control characters take no room, a tab is four spaces, an unknown code point is the missing glyph" {
+  let f = sans()
+  let st = text.style(20)
+  let plain = text.measure(f, "ab", st).unwrap().width
+  assert(text.measure(f, bytes_to_string([97, 1, 98]), st).unwrap().width == plain)
+  let sp = text.measure(f, "    ", st).unwrap().width
+  assert(text.measure(f, "\t", st).unwrap().width == sp)
+  let missing = text.layout(f, "中", st).unwrap()
+  assert(missing.glyphs.len() == 1 && missing.glyphs.at(0) == 0)
+}
+
+test "alignment: centre and right place the line by its width, with and without a box" {
+  let f = tiny()
+  let w = text.measure(f, "ABC", text.style(30)).unwrap().width
+  let left = text.layout(f, "ABC", text.style(30)).unwrap()
+  assert(left.xs.at(0) == 0)
+  let center = text.layout(f, "ABC", text.style(30).with_align(text.Align.Center)).unwrap()
+  assert(center.xs.at(0) == (0 - w + 0) / 2 || center.xs.at(0) == (0 - w - 1) / 2)
+  let right = text.layout(f, "ABC", text.style(30).with_align(text.Align.Right)).unwrap()
+  assert(right.xs.at(0) == 0 - w)
+  // in a box of 200 pixels
+  let boxed = text.style(30).with_max_width(200)
+  let rc = text.layout(f, "ABC", boxed.with_align(text.Align.Center)).unwrap()
+  assert(2 * rc.xs.at(0) + w == 200 * 256 || 2 * rc.xs.at(0) + w == 200 * 256 - 1)
+  let rr = text.layout(f, "ABC", boxed.with_align(text.Align.Right)).unwrap()
+  assert(rr.xs.at(0) + w == 200 * 256)
+  // each line of a paragraph is aligned by its own width
+  let two = text.layout(f, "ABC\nA", boxed.with_align(text.Align.Right)).unwrap()
+  assert(two.xs.at(3) + two.line_widths.at(1) == 200 * 256)
+}
+
+test "ellipsis: a line wider than the box is shortened to fit, a line that fits is untouched" {
+  let f = sans()
+  let long = String.from("The quick brown fox jumps over the lazy dog")
+  for box in 20..300 {
+    let st = text.style(16).with_max_width(box).with_ellipsis(true)
+    let l = text.layout(f, long, st).unwrap()
+    assert(l.width <= box * 256)
+    if l.glyphs.len() > 0 {
+      let last = l.glyphs.at(l.glyphs.len() - 1)
+      let whole = text.measure(f, long, text.style(16)).unwrap().width
+      if whole > box * 256 { assert(last == f.glyph_index(8230)) } else { assert(l.glyphs.len() == 43) }
+    }
+  }
+  // no ellipsis asked for: the line stays as wide as it is
+  let st = text.style(16).with_max_width(40)
+  assert(text.measure(f, long, st).unwrap().width > 40 * 256)
+  // a box too narrow for the ellipsis itself leaves nothing
+  let none = text.layout(f, long, text.style(16).with_max_width(2).with_ellipsis(true)).unwrap()
+  assert(none.glyphs.is_empty() && none.width == 0)
+  // trailing spaces before the ellipsis are dropped
+  let sp = text.layout(f, "ab cd", text.style(16).with_max_width(32).with_ellipsis(true)).unwrap()
+  assert(sp.glyphs.at(sp.glyphs.len() - 1) == f.glyph_index(8230))
+  for i in 0..sp.glyphs.len() { assert(i + 1 == sp.glyphs.len() || sp.glyphs.at(i) != f.glyph_index(32) || i + 2 < sp.glyphs.len()) }
+}
+
+test "ellipsis falls back to a plain cut when the font has neither the ellipsis nor a full stop" {
+  let f = tiny()
+  let l = text.layout(f, "ABCDEF", text.style(30).with_max_width(40).with_ellipsis(true)).unwrap()
+  assert(l.width <= 40 * 256 && l.glyphs.len() >= 1 && l.glyphs.len() < 6)
+  for i in 0..l.glyphs.len() { assert(l.glyphs.at(i) == i + 2) }
+}
+
+test "ellipsis made of three full stops when the font has no ellipsis" {
+  let f = font.load("tests/fonts/tiny_dots.ttf").unwrap()
+  assert(!f.has_glyph(8230) && f.has_glyph(46))
+  let l = text.layout(f, "ABCDEF", text.style(30).with_max_width(100).with_ellipsis(true)).unwrap()
+  let n = l.glyphs.len()
+  assert(n >= 4 && l.width <= 100 * 256)
+  for i in 0..3 { assert(l.glyphs.at(n - 1 - i) == 2) }
+  assert(l.glyphs.at(0) == 2 && l.xs.at(n - 3) > l.xs.at(n - 4))
+}
+
+// ---- UTF-8 ----
+
+fn ints(a: view [Int]) -> List<Int> {
+  var l = List<Int>.new()
+  for i in 0..a.len() { l.push(a[i]) }
+  return l
+}
+
+fn bytes_to_string(b: view [Int]) -> String {
+  var s = String.new()
+  for i in 0..b.len() { s.push_byte(b[i]) }
+  return s
+}
+
+test "strict UTF-8: valid forms are counted, every malformed form is refused with its position" {
+  assert(text.count_code_points("").unwrap() == 0)
+  assert(text.count_code_points("héllo € 😀").unwrap() == 9)
+  assert(text.count_code_points(bytes_to_string([127, 194, 128, 223, 191, 224, 160, 128, 239, 191, 191, 240, 144, 128, 128, 244, 143, 191, 191])).unwrap() == 7)
+  var bad = List<List<Int>>.new()
+  bad.push(ints([128]))
+  bad.push(ints([191]))
+  bad.push(ints([192, 128]))
+  bad.push(ints([193, 191]))
+  bad.push(ints([224, 128, 128]))
+  bad.push(ints([224, 159, 191]))
+  bad.push(ints([237, 160, 128]))
+  bad.push(ints([237, 191, 191]))
+  bad.push(ints([240, 128, 128, 128]))
+  bad.push(ints([240, 143, 191, 191]))
+  bad.push(ints([244, 144, 128, 128]))
+  bad.push(ints([245, 128, 128, 128]))
+  bad.push(ints([248, 136, 128, 128, 128]))
+  bad.push(ints([255]))
+  bad.push(ints([254]))
+  bad.push(ints([226, 130]))
+  bad.push(ints([226]))
+  bad.push(ints([240, 159, 152]))
+  bad.push(ints([194]))
+  bad.push(ints([194, 65]))
+  bad.push(ints([226, 130, 65]))
+  for i in 0..bad.len() {
+    let s = bytes_to_string(bad.at(i))
+    assert(text.count_code_points(s).is_err())
+    assert(text.measure(tiny(), s, text.style(12)).is_err())
+    var c = blank(40, 20)
+    var cache = new_cache()
+    assert(c.draw_text(tiny(), cache, s, 0, 10, text.style(12), black()).is_err())
+    assert(ink(c.snapshot()) == 0)
+  }
+  // an error in the middle gives nothing at all, with the position of the bad byte
+  let mixed = bytes_to_string([65, 66, 255, 67])
+  match text.count_code_points(mixed) {
+    Ok(_) => { assert(false) }
+    Err(e) => { assert(e.contains("byte 2")) }
+  }
+}
+
+// ---- drawing ----
+
+test "empty text, spaces and breaks draw nothing; a missing glyph draws a box" {
+  let f = sans()
+  var cache = new_cache()
+  var c = blank(80, 40)
+  assert(c.draw_text(f, cache, "", 5, 20, text.style(16), black()).unwrap() == 0)
+  assert(c.draw_text(f, cache, "   \n \t ", 5, 20, text.style(16), black()).unwrap() == 0)
+  assert(ink(c.snapshot()) == 0)
+  assert(cache.len() == 0)
+  assert(c.draw_text(f, cache, "中", 5, 30, text.style(16), black()).unwrap() == 1)
+  assert(ink(c.snapshot()) > 0)
+}
+
+test "drawing is deterministic, cached glyphs draw the same pixels as fresh ones" {
+  let f = sans()
+  let s = "Hello, World! AVATAR fi 0123"
+  var cache = new_cache()
+  var a = blank(260, 30)
+  a.clear(yolk.white())
+  let n1 = a.draw_text(f, cache, s, 4, 22, text.style(18), black()).unwrap()
+  let misses = cache.stats().misses
+  var b = blank(260, 30)
+  b.clear(yolk.white())
+  let n2 = b.draw_text(f, cache, s, 4, 22, text.style(18), black()).unwrap()
+  assert(n1 == n2 && n1 > 0)
+  assert(cache.stats().misses == misses && cache.stats().hits >= n1)
+  var c = blank(260, 30)
+  c.clear(yolk.white())
+  var cold = new_cache()
+  let _ = c.draw_text(f, cold, s, 4, 22, text.style(18), black())
+  assert(same(a.snapshot(), b.snapshot()) && same(a.snapshot(), c.snapshot()))
+}
+
+test "moving the text by whole pixels moves the picture by the same pixels" {
+  let f = sans()
+  var cache = new_cache()
+  var a = blank(120, 40)
+  var b = blank(120, 40)
+  let _ = a.draw_text(f, cache, "Wag, jug", 10, 25, text.style(20), black())
+  let _ = b.draw_text(f, cache, "Wag, jug", 17, 29, text.style(20), black())
+  let sa = a.snapshot()
+  let sb = b.snapshot()
+  for y in 0..30 {
+    for x in 0..90 {
+      for k in 0..4 { assert(sa.pixels.at((y * 120 + x) * 4 + k) == sb.pixels.at(((y + 4) * 120 + x + 7) * 4 + k)) }
+    }
+  }
+  // translate does the same as a different origin
+  var t = blank(120, 40)
+  t.translate(7, 4)
+  let _ = t.draw_text(f, cache, "Wag, jug", 10, 25, text.style(20), black())
+  assert(same(t.snapshot(), sb))
+}
+
+test "alignment moves the ink: right-aligned text ends at the anchor, centred text is balanced" {
+  let f = sans()
+  var cache = new_cache()
+  var r = blank(200, 30)
+  let _ = r.draw_text(f, cache, "Total", 150, 22, text.style(20).with_align(text.Align.Right), black())
+  let er = extent(r.snapshot())
+  assert(er.at(1) <= 150 && er.at(1) >= 146)
+  var c = blank(200, 30)
+  let _ = c.draw_text(f, cache, "Total", 100, 22, text.style(20).with_align(text.Align.Center), black())
+  let ec = extent(c.snapshot())
+  let left_room = ec.at(0)
+  let right_room = 200 - ec.at(1)
+  assert(left_room - right_room <= 3 && right_room - left_room <= 3)
+}
+
+test "text takes the paint: color, alpha, blend mode and shader; the clip applies" {
+  let f = sans()
+  var cache = new_cache()
+  let st = text.style(24)
+  var a = blank(120, 40)
+  a.clear(yolk.white())
+  let _ = a.draw_text(f, cache, "Hi", 4, 28, st, yolk.paint(yolk.rgb(200, 0, 0)))
+  let sa = a.snapshot()
+  // opaque ink pixels have exactly the paint color
+  var found = false
+  for i in 0..sa.width * sa.height {
+    if sa.pixels.at(i * 4 + 1).to_int() == 0 { found = true }
+  }
+  assert(found)
+  // half transparent paint lets the background through everywhere
+  var b = blank(120, 40)
+  b.clear(yolk.white())
+  let _ = b.draw_text(f, cache, "Hi", 4, 28, st, yolk.paint(yolk.rgba(0, 0, 0, 128)))
+  let sb = b.snapshot()
+  for i in 0..sb.width * sb.height { assert(sb.pixels.at(i * 4 + 1).to_int() >= 127) }
+  // a shader: the color follows the gradient, left to right
+  var stops = List<yolk.Stop>.new()
+  stops.push(yolk.stop(0, yolk.rgb(255, 0, 0)))
+  stops.push(yolk.stop(65536, yolk.rgb(0, 0, 255)))
+  let sh = yolk.linear_gradient(0, 0, 120 * 256, 0, stops, gradient.Extend.Clamp).unwrap()
+  var g = blank(120, 40)
+  let _ = g.draw_text(f, cache, "HHHHHH", 2, 28, st, yolk.shaded(sh))
+  let sg = g.snapshot()
+  var left_red = 0
+  var right_blue = 0
+  for y in 0..40 {
+    for x in 0..120 {
+      let i = (y * 120 + x) * 4
+      if sg.pixels.at(i + 3).to_int() == 255 {
+        if x < 30 && sg.pixels.at(i).to_int() > sg.pixels.at(i + 2).to_int() { left_red = left_red + 1 }
+        if x > 70 && sg.pixels.at(i + 2).to_int() > sg.pixels.at(i).to_int() { right_blue = right_blue + 1 }
+      }
+    }
+  }
+  assert(left_red > 20 && right_blue > 20)
+  // a clip rectangle cuts the text
+  var k = blank(120, 40)
+  k.clip_rect(yolk.rect(0, 0, 20, 40))
+  let _ = k.draw_text(f, cache, "HHHHHH", 2, 28, st, black())
+  let ek = extent(k.snapshot())
+  assert(ek.at(1) <= 20)
+  // DstOut punches the text out of an opaque surface
+  var d = blank(60, 40)
+  d.clear(yolk.white())
+  let _ = d.draw_text(f, cache, "H", 4, 28, st, yolk.paint(yolk.black()).with_blend(blend.BlendMode.DstOut))
+  assert(d.pixel(10, 20).unwrap().a < 255)
+  assert(d.pixel(55, 5).unwrap().a == 255)
+}
+
+test "text goes through clip masks: a circle clip leaves the corners empty" {
+  let f = sans()
+  var cache = new_cache()
+  var c = blank(100, 100)
+  let _ = c.clip_path(path.circle_path_fixed(50 * 256, 50 * 256, 30 * 256), path.FillRule.NonZero)
+  let _ = c.draw_text(f, cache, "MMMMMMM", 0, 55, text.style(40), black())
+  let s = c.snapshot()
+  assert(ink(s) > 0)
+  assert(s.pixels.at(3).to_int() == 0 && s.pixels.at((99 * 100 + 99) * 4 + 3).to_int() == 0)
+}
+
+// ---- the glyph cache ----
+
+test "the cache holds to its cap under pressure, evicts the least recently used, and answers the same afterwards" {
+  let f = sans()
+  var cache = new_cache()
+  let cap = cache.capacity()
+  var fresh = new_cache()
+  var seen = 0
+  for size in 20..120 {
+    for cp in 33..127 {
+      let g = f.glyph_index(cp)
+      let slot = cache.get(f, g, size, cp % 4).unwrap()
+      seen = seen + 1
+      assert(cache.memory() <= cap)
+      assert(cache.masks.at(slot).data.len() + limits.GLYPH_ENTRY_OVERHEAD <= cap)
+    }
+  }
+  let stats = cache.stats()
+  assert(stats.misses == seen && stats.evictions > 0 && cache.len() < seen)
+  // after all that, a glyph asked for again equals a fresh rasterization
+  let g = f.glyph_index(103)
+  let a = cache.get(f, g, 90, 1).unwrap()
+  let b = fresh.get(f, g, 90, 1).unwrap()
+  assert(cache.masks.at(a).data.len() == fresh.masks.at(b).data.len())
+  for i in 0..cache.masks.at(a).data.len() { assert(cache.masks.at(a).data.at(i) == fresh.masks.at(b).data.at(i)) }
+}
+
+test "recently used glyphs survive: a hot glyph is a hit while a flood of others passes" {
+  let f = sans()
+  var cache = new_cache()
+  let hot = f.glyph_index(72)
+  let _ = cache.get(f, hot, 100, 0).unwrap()
+  for size in 100..400 {
+    let _ = cache.get(f, f.glyph_index(65 + size % 20), size, 0).unwrap()
+    let before = cache.stats().hits
+    let _ = cache.get(f, hot, 100, 0).unwrap()
+    assert(cache.stats().hits == before + 1)
+  }
+  assert(cache.stats().evictions > 0)
+}
+
+test "the cache tells fonts, sizes and quarters apart, and clear empties it" {
+  let a = tiny()
+  let b = font.load("tests/fonts/tiny12.ttf").unwrap()
+  var cache = new_cache()
+  let s1 = cache.get(a, 2, 30, 0).unwrap()
+  let s2 = cache.get(a, 2, 31, 0).unwrap()
+  let s3 = cache.get(a, 2, 30, 1).unwrap()
+  assert(s1 != s2 && s1 != s3 && s2 != s3 && cache.len() == 3)
+  assert(cache.stats().misses == 3 && cache.stats().hits == 0)
+  // the same bytes in another file share a key: a hit
+  let again = cache.get(a, 2, 30, 0).unwrap()
+  assert(again == s1 && cache.stats().hits == 1)
+  // a different font does not
+  let other = cache.get(b, 2, 30, 0).unwrap()
+  assert(other != s1 && cache.len() == 4)
+  cache.clear()
+  assert(cache.len() == 0 && cache.memory() == 0)
+  let _ = cache.get(a, 2, 30, 0).unwrap()
+  assert(cache.len() == 1)
+}
+
+test "cache arguments are checked" {
+  let f = tiny()
+  assert(glyphcache.glyph_cache(0).is_err())
+  assert(glyphcache.glyph_cache(limits.MIN_GLYPH_CACHE_BYTES - 1).is_err())
+  assert(glyphcache.glyph_cache(limits.MAX_GLYPH_CACHE_BYTES + 1).is_err())
+  assert(glyphcache.glyph_cache(limits.MAX_GLYPH_CACHE_BYTES).is_ok())
+  var cache = new_cache()
+  assert(cache.get(f, 0 - 1, 20, 0).is_err() && cache.get(f, 70000, 20, 0).is_err())
+  assert(cache.get(f, 2, 0, 0).is_err() && cache.get(f, 2, limits.MAX_FONT_SIZE + 1, 0).is_err())
+  assert(cache.get(f, 2, 20, 4).is_err() && cache.get(f, 2, 20, 0 - 1).is_err())
+  assert(cache.get(f, 9, 20, 0).is_err())
+  assert(cache.len() == 0)
+}
+
+// ---- version and the limits table ----
+
+test "the limits of phase 4 are what the documentation says" {
+  assert(limits.MIN_GLYPH_CACHE_BYTES >= limits.MAX_GLYPH_PIXELS + limits.GLYPH_ENTRY_OVERHEAD)
+  assert(limits.MIN_GLYPH_CACHE_BYTES <= limits.MAX_GLYPH_CACHE_BYTES)
+  assert(limits.MAX_FONT_SIZE * limits.MAX_FONT_SIZE * 4 <= limits.MAX_GLYPH_PIXELS)
+}

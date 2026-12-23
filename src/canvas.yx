@@ -4,7 +4,9 @@
 import blend
 import color
 import edge
+import font
 import geom
+import glyphcache
 import image
 import limits
 import mask
@@ -15,6 +17,8 @@ import shadow
 import span
 import stroke
 import surface
+import text
+import std.math as math
 
 struct State { clip: geom.Rect, tx: Int, ty: Int, mask_len: Int, mask_floor: Int }
 
@@ -400,5 +404,56 @@ impl Canvas {
   /// Draw the soft shadow of the pixel rectangle `r`; see `draw_shadow`.
   fn draw_shadow_rect(mut self, r: view geom.Rect, dx: Int, dy: Int, radius: Int, c: view color.Color) -> Result<Int, String> {
     return self.draw_shadow(path.rect_path(r), path.FillRule.NonZero, dx, dy, radius, c)
+  }
+
+  /// Draw `s` in font `f` with the style `st` (see `text.layout`): `x` is the anchor of the alignment and `y` the
+  /// baseline of the first line, in current coordinates. Each glyph is taken from `cache` (rasterized on first use,
+  /// at the nearest quarter pixel horizontally and on the pixel grid vertically) and blended with the paint's
+  /// color or shader, blend mode, the clip rectangle and the clip masks; the paint width is ignored. A glyph the
+  /// font cannot give is skipped, the rest is drawn. Returns the number of glyphs that put pixels on the surface,
+  /// or an error (and draws nothing) for a size outside 1..=`limits.MAX_FONT_SIZE`, text that is not well-formed
+  /// UTF-8 or is above `limits.MAX_TEXT_BYTES` bytes or `limits.MAX_TEXT_LINES` lines.
+  fn draw_text(mut self, f: view font.Font, cache: mut glyphcache.GlyphCache, s: view String, x: Int, y: Int, st: view text.TextStyle, p: view paint.Paint) -> Result<Int, String> {
+    let lay = text.layout(f, s, st)?
+    if self.clip.is_empty() || lay.glyphs.is_empty() { return Ok(0) }
+    var scratch = List<UInt8>.new()
+    var drawn = 0
+    var t = self.target.pop()
+    let base_x = geom.clamp_coord(x) * 256
+    for i in 0..lay.glyphs.len() {
+      let q = math.div_floor(base_x + lay.xs.at(i) + 32, 64)
+      let ix = math.div_floor(q, 4)
+      let sub = math.mod_floor(q, 4)
+      if !f.has_outline(lay.glyphs.at(i)) { continue }
+      let line_y = geom.clamp_coord(y) + lay.lines.at(i) * lay.line_height
+      let slot = match cache.get(f, lay.glyphs.at(i), st.size, sub) {
+        Ok(v) => v,
+        Err(_) => 0 - 1,
+      }
+      if slot < 0 { continue }
+      let m = cache.masks.at(slot)
+      if m.width == 0 { continue }
+      let left = self.tx + ix + m.left
+      let top = self.ty + line_y + m.top
+      let region = geom.Rect { left: left, top: top, right: left + m.width, bottom: top + m.height }.intersect(self.clip)
+      if region.is_empty() { continue }
+      drawn = drawn + 1
+      for row in region.top..region.bottom {
+        let base = (row - top) * m.width - left
+        var start = region.left
+        var level = 0
+        for px in region.left..region.right {
+          let c = m.data.at(base + px).to_int()
+          if c != level {
+            if level > 0 { span.blend_span(t, row, start, px, p, self.tx, self.ty, self.masks, level, scratch) }
+            start = px
+            level = c
+          }
+        }
+        if level > 0 { span.blend_span(t, row, start, region.right, p, self.tx, self.ty, self.masks, level, scratch) }
+      }
+    }
+    self.target.push(move t)
+    return Ok(drawn)
   }
 }

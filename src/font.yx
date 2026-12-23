@@ -1,0 +1,647 @@
+// font: a minimal, strict TrueType reader. It reads the tables a renderer without hinting needs (head, maxp, hhea,
+// hmtx, loca, glyf, cmap and the pair kerning of kern) and refuses anything it does not understand or cannot
+// verify: every offset and length is checked against the file before a byte is read, every count is capped by
+// `limits.yx`, and the whole of loca, of the character map and of the kerning pairs is validated once, when the font
+// is parsed, so a lookup afterwards cannot leave the file. Fonts with PostScript outlines, collections and
+// variable fonts are refused. Hinting instructions are skipped, never run. Checksums are not verified.
+//
+// Coordinates here are font units; `glyph.yx` scales them. Nothing in this module does floating point.
+import geom
+import limits
+import std.fs
+import std.hash
+
+/// A parsed font. The bytes are kept; the other fields are the offsets and sizes `parse` verified. Read it with
+/// the methods below, not through the fields.
+pub struct Font {
+  data: List<UInt8>,
+  id: Int,
+  units_per_em: Int,
+  ascent: Int,
+  descent: Int,
+  line_gap: Int,
+  glyph_count: Int,
+  metrics_count: Int,
+  hmtx: Int,
+  loca: Int,
+  loca_long: Bool,
+  glyf: Int,
+  glyf_len: Int,
+  cmap: Int,
+  cmap_len: Int,
+  cmap_format: Int,
+  cmap_count: Int,
+  kern: Int,
+  kern_pairs: Int,
+}
+
+/// The points of one glyph in font units, y up. Point `i` is on the curve when `on[i]` is true; `ends[k]` is the
+/// index of the last point of contour `k`.
+pub struct Outline { xs: List<Int>, ys: List<Int>, on: List<Bool>, ends: List<Int> }
+
+/// An outline with no points.
+pub fn empty_outline() -> Outline {
+  return Outline { xs: List<Int>.new(), ys: List<Int>.new(), on: List<Bool>.new(), ends: List<Int>.new() }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// checked reads
+
+// true when `n` bytes starting at `at` lie inside `len` bytes
+fn have(len: Int, at: Int, n: Int) -> Bool { return at >= 0 && n >= 0 && at <= len && n <= len - at }
+
+fn u8(b: view [UInt8], at: Int) -> Int {
+  if !have(b.len(), at, 1) { return 0 }
+  return b[at].to_int()
+}
+
+fn u16(b: view [UInt8], at: Int) -> Int {
+  if !have(b.len(), at, 2) { return 0 }
+  return b[at].to_int() * 256 + b[at + 1].to_int()
+}
+
+fn i16(b: view [UInt8], at: Int) -> Int {
+  let v = u16(b, at)
+  if v >= 32768 { return v - 65536 }
+  return v
+}
+
+fn u32(b: view [UInt8], at: Int) -> Int {
+  if !have(b.len(), at, 4) { return 0 }
+  return ((b[at].to_int() * 256 + b[at + 1].to_int()) * 256 + b[at + 2].to_int()) * 256 + b[at + 3].to_int()
+}
+
+fn has_bit(flags: Int, bit: Int) -> Bool { return flags / bit % 2 == 1 }
+
+fn tag_at(b: view [UInt8], at: Int) -> Int { return u32(b, at) }
+
+// the four bytes of a table name as the big-endian number the directory holds
+fn tag(a: Int, b: Int, c: Int, d: Int) -> Int { return ((a * 256 + b) * 256 + c) * 256 + d }
+
+// ---------------------------------------------------------------------------------------------------------------
+// parsing
+
+struct Table { offset: Int, length: Int, found: Bool }
+
+fn missing() -> Table { return Table { offset: 0, length: 0, found: false } }
+
+fn need(t: view Table, name: view String) -> Result<Int, String> {
+  if !t.found { return Err("font has no {name} table") }
+  return Ok(t.length)
+}
+
+/// Parse a TrueType font file. Fails, with a message that names the problem, when the file is above
+/// `limits.MAX_FONT_BYTES` or too short, is not a TrueType font (PostScript outlines and collections are refused),
+/// lacks one of head, maxp, hhea, hmtx, cmap, loca or glyf, has a table outside the file or above
+/// `limits.MAX_FONT_TABLE_BYTES`, has more than `limits.MAX_FONT_TABLES` tables or two with one name, or has a
+/// head, maxp, hhea, hmtx, loca, cmap or kern table that is inconsistent. A font with no usable character map or a
+/// kern table of an unknown kind is not refused for the kern table: kerning is simply absent.
+pub fn parse(bytes: view [UInt8]) -> Result<Font, String> {
+  let n = bytes.len()
+  if n > limits.MAX_FONT_BYTES { return Err("font file above {limits.MAX_FONT_BYTES} bytes") }
+  if n < 12 { return Err("font file shorter than a table directory") }
+  let version = u32(bytes, 0)
+  if version == tag(79, 84, 84, 79) { return Err("fonts with PostScript outlines are not supported") }
+  if version == tag(116, 116, 99, 102) { return Err("font collections are not supported") }
+  if version != 65536 && version != tag(116, 114, 117, 101) { return Err("not a TrueType font (version {version})") }
+  let count = u16(bytes, 4)
+  if count < 1 || count > limits.MAX_FONT_TABLES { return Err("font has {count} tables, expected 1 to {limits.MAX_FONT_TABLES}") }
+  if !have(n, 12, 16 * count) { return Err("table directory runs past the end of the file") }
+  var head = missing()
+  var maxp = missing()
+  var hhea = missing()
+  var hmtx = missing()
+  var loca = missing()
+  var glyf = missing()
+  var cmap = missing()
+  var kern = missing()
+  var seen = List<Int>.new()
+  for i in 0..count {
+    let at = 12 + 16 * i
+    let name = tag_at(bytes, at)
+    let off = u32(bytes, at + 8)
+    let len = u32(bytes, at + 12)
+    if !have(n, off, len) { return Err("table {i} lies outside the file") }
+    if len > limits.MAX_FONT_TABLE_BYTES { return Err("table {i} above {limits.MAX_FONT_TABLE_BYTES} bytes") }
+    for k in 0..seen.len() {
+      if seen.at(k) == name { return Err("two tables with the same name") }
+    }
+    seen.push(name)
+    let t = Table { offset: off, length: len, found: true }
+    if name == tag(104, 101, 97, 100) { head = t }
+    if name == tag(109, 97, 120, 112) { maxp = t }
+    if name == tag(104, 104, 101, 97) { hhea = t }
+    if name == tag(104, 109, 116, 120) { hmtx = t }
+    if name == tag(108, 111, 99, 97) { loca = t }
+    if name == tag(103, 108, 121, 102) { glyf = t }
+    if name == tag(99, 109, 97, 112) { cmap = t }
+    if name == tag(107, 101, 114, 110) { kern = t }
+  }
+  // head
+  if need(head, "head")? < 54 { return Err("head table too short") }
+  if u32(bytes, head.offset + 12) != 1594834165 { return Err("head table has a wrong magic number") }
+  let upem = u16(bytes, head.offset + 18)
+  if upem < 16 || upem > 16384 { return Err("units per em {upem} outside 16..=16384") }
+  let loc_format = i16(bytes, head.offset + 50)
+  if loc_format != 0 && loc_format != 1 { return Err("loca format {loc_format} is neither 0 nor 1") }
+  if i16(bytes, head.offset + 52) != 0 { return Err("unknown glyph data format") }
+  // maxp
+  if need(maxp, "maxp")? < 32 { return Err("maxp table too short") }
+  if u32(bytes, maxp.offset) != 65536 { return Err("maxp table is not version 1.0") }
+  let glyphs = u16(bytes, maxp.offset + 4)
+  if glyphs < 1 || glyphs > limits.MAX_FONT_GLYPHS { return Err("glyph count {glyphs} outside 1..={limits.MAX_FONT_GLYPHS}") }
+  // hhea and hmtx
+  if need(hhea, "hhea")? < 36 { return Err("hhea table too short") }
+  let metrics = u16(bytes, hhea.offset + 34)
+  if metrics < 1 || metrics > glyphs { return Err("{metrics} horizontal metrics for {glyphs} glyphs") }
+  if need(hmtx, "hmtx")? < 4 * metrics + 2 * (glyphs - metrics) { return Err("hmtx table too short for {glyphs} glyphs") }
+  // loca and glyf
+  let loca_size = if loc_format == 1 { 4 } else { 2 }
+  if need(loca, "loca")? < (glyphs + 1) * loca_size { return Err("loca table too short for {glyphs} glyphs") }
+  let glyf_len = need(glyf, "glyf")?
+  var previous = 0
+  for g in 0..glyphs + 1 {
+    let at = loca.offset + g * loca_size
+    let v = if loc_format == 1 { u32(bytes, at) } else { 2 * u16(bytes, at) }
+    if v < previous { return Err("loca offsets decrease at glyph {g}") }
+    if v > glyf_len { return Err("loca offset of glyph {g} lies outside glyf") }
+    previous = v
+  }
+  // cmap
+  if need(cmap, "cmap")? < 4 { return Err("cmap table too short") }
+  let cmap_found = pick_cmap(bytes, cmap)?
+  // kern (optional)
+  var kern_at = 0
+  var kern_pairs = 0
+  if kern.found {
+    let k = read_kern(bytes, kern)?
+    kern_at = k.at
+    kern_pairs = k.pairs
+  }
+  var copy = List<UInt8>.new()
+  for i in 0..n { copy.push(bytes[i]) }
+  let id = hash.crc32_bytes(copy)
+  return Ok(Font {
+    data: move copy,
+    id: id,
+    units_per_em: upem,
+    ascent: i16(bytes, hhea.offset + 4),
+    descent: i16(bytes, hhea.offset + 6),
+    line_gap: i16(bytes, hhea.offset + 8),
+    glyph_count: glyphs,
+    metrics_count: metrics,
+    hmtx: hmtx.offset,
+    loca: loca.offset,
+    loca_long: loc_format == 1,
+    glyf: glyf.offset,
+    glyf_len: glyf_len,
+    cmap: cmap_found.at,
+    cmap_len: cmap_found.length,
+    cmap_format: cmap_found.format,
+    cmap_count: cmap_found.count,
+    kern: kern_at,
+    kern_pairs: kern_pairs,
+  })
+}
+
+struct CmapPick { at: Int, length: Int, format: Int, count: Int }
+
+// the best character map of the cmap table, validated: format 12 for the full range of Unicode (platform 3 encoding
+// 10, or platform 0 encoding 4 or 6), else format 4 for the basic plane (platform 3 encoding 1 or platform 0)
+fn pick_cmap(b: view [UInt8], t: view Table) -> Result<CmapPick, String> {
+  if u16(b, t.offset) != 0 { return Err("unknown cmap version") }
+  let count = u16(b, t.offset + 2)
+  if count > 64 { return Err("cmap lists {count} subtables, above 64") }
+  if !have(t.length, 4, 8 * count) { return Err("cmap subtable records run past the table") }
+  var best_rank = 0
+  var best = 0
+  for i in 0..count {
+    let at = t.offset + 4 + 8 * i
+    let platform = u16(b, at)
+    let encoding = u16(b, at + 2)
+    let off = u32(b, at + 4)
+    if !have(t.length, off, 4) { return Err("cmap subtable {i} lies outside the table") }
+    let format = u16(b, t.offset + off)
+    var rank = 0
+    if format == 12 && ((platform == 3 && encoding == 10) || (platform == 0 && (encoding == 4 || encoding == 6))) { rank = 4 }
+    if format == 12 && rank == 0 && platform == 0 { rank = 3 }
+    if format == 4 && ((platform == 3 && encoding == 1) || platform == 0) { rank = 2 }
+    if rank > best_rank {
+      best_rank = rank
+      best = off
+    }
+  }
+  if best_rank == 0 { return Err("no cmap subtable of format 4 or 12 for Unicode") }
+  let sub = t.offset + best
+  let room = t.length - best
+  let format = u16(b, sub)
+  if format == 12 {
+    if room < 16 { return Err("format 12 cmap too short") }
+    let groups = u32(b, sub + 12)
+    if groups > limits.MAX_CMAP_GROUPS { return Err("format 12 cmap has {groups} groups, above {limits.MAX_CMAP_GROUPS}") }
+    if !have(room, 16, 12 * groups) { return Err("format 12 cmap groups run past the table") }
+    var previous_end = 0 - 1
+    for g in 0..groups {
+      let at = sub + 16 + 12 * g
+      let start = u32(b, at)
+      let end = u32(b, at + 4)
+      if start > end || end > 1114111 { return Err("format 12 cmap group {g} has a bad range") }
+      if start <= previous_end { return Err("format 12 cmap groups are not sorted or overlap at {g}") }
+      previous_end = end
+    }
+    return Ok(CmapPick { at: sub, length: room, format: 12, count: groups })
+  }
+  // format 4
+  if room < 16 { return Err("format 4 cmap too short") }
+  let length = u16(b, sub + 2)
+  if length > room { return Err("format 4 cmap length runs past the table") }
+  let seg2 = u16(b, sub + 6)
+  if seg2 < 2 || seg2 % 2 != 0 { return Err("format 4 cmap has a bad segment count") }
+  let seg = seg2 / 2
+  if length < 16 + 8 * seg { return Err("format 4 cmap too short for its segments") }
+  let ends = sub + 14
+  let starts = sub + 16 + seg2
+  let deltas = starts + seg2
+  let offsets = deltas + seg2
+  var previous_end = 0 - 1
+  for s in 0..seg {
+    let end = u16(b, ends + 2 * s)
+    let start = u16(b, starts + 2 * s)
+    if start > end { return Err("format 4 cmap segment {s} has start above end") }
+    if start <= previous_end { return Err("format 4 cmap segments are not sorted or overlap at {s}") }
+    previous_end = end
+    let ro = u16(b, offsets + 2 * s)
+    if ro != 0 && !(start == 65535 && end == 65535) {
+      if ro % 2 != 0 { return Err("format 4 cmap segment {s} has an odd range offset") }
+      // the last glyph index read must lie inside the subtable
+      let last = offsets + 2 * s + ro + 2 * (end - start)
+      if last + 2 > sub + length { return Err("format 4 cmap segment {s} reads past the table") }
+    }
+  }
+  if previous_end != 65535 { return Err("format 4 cmap does not end with segment 0xFFFF") }
+  return Ok(CmapPick { at: sub, length: length, format: 4, count: seg })
+}
+
+struct KernPick { at: Int, pairs: Int }
+
+// the first horizontal format 0 subtable of a version 0 kern table; unknown kinds mean no kerning
+fn read_kern(b: view [UInt8], t: view Table) -> Result<KernPick, String> {
+  let none = KernPick { at: 0, pairs: 0 }
+  if t.length < 4 { return Err("kern table too short") }
+  if u16(b, t.offset) != 0 { return Ok(none) }
+  let tables = u16(b, t.offset + 2)
+  var at = 4
+  for i in 0..tables {
+    if !have(t.length, at, 6) { return Err("kern subtable {i} runs past the table") }
+    let coverage = u16(b, t.offset + at + 4)
+    let format = coverage / 256
+    let horizontal = has_bit(coverage, 1)
+    let minimum = has_bit(coverage, 2)
+    let cross = has_bit(coverage, 4)
+    let length = u16(b, t.offset + at + 2)
+    if format == 0 && horizontal && !minimum && !cross {
+      if !have(t.length, at, 14) { return Err("kern subtable {i} too short") }
+      let pairs = u16(b, t.offset + at + 6)
+      if !have(t.length, at + 14, 6 * pairs) { return Err("kern pairs run past the table") }
+      var previous = 0 - 1
+      for p in 0..pairs {
+        let o = t.offset + at + 14 + 6 * p
+        let key = u16(b, o) * 65536 + u16(b, o + 2)
+        if key <= previous { return Err("kern pairs are not sorted at {p}") }
+        previous = key
+      }
+      return Ok(KernPick { at: t.offset + at + 14, pairs: pairs })
+    }
+    // the length of a subtable is 16 bits and wraps on big tables; a subtable of another kind with a short length
+    // cannot be skipped reliably, so stop looking
+    if length < 6 { return Ok(none) }
+    at = at + length
+  }
+  return Ok(none)
+}
+
+/// Read the file at `path` and parse it; see `parse`. Files above `limits.MAX_FONT_BYTES` are refused before they
+/// are read.
+pub fn load(path: view String) -> Result<Font, String> {
+  let size = fs.file_size(path).map_err(|e| e.show())?
+  if size > limits.MAX_FONT_BYTES { return Err("font file above {limits.MAX_FONT_BYTES} bytes") }
+  let bytes = fs.read_bytes(path).map_err(|e| e.show())?
+  return parse(bytes)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// lookups
+
+impl Font {
+  /// Font units per em square, 16 to 16384.
+  fn em(view self) -> Int { return self.units_per_em }
+
+  /// Distance from the baseline to the top of the line, in font units (positive).
+  fn ascender(view self) -> Int { return self.ascent }
+
+  /// Distance from the baseline to the bottom of the line, in font units (negative or zero as the font states it).
+  fn descender(view self) -> Int { return self.descent }
+
+  /// Extra space between lines, in font units.
+  fn gap(view self) -> Int { return self.line_gap }
+
+  /// The number of glyphs.
+  fn glyphs(view self) -> Int { return self.glyph_count }
+
+  /// A number that tells fonts apart (the CRC-32 of the file); the glyph cache keys on it.
+  fn identity(view self) -> Int { return self.id }
+
+  /// True when the font has pair kerning.
+  fn has_kerning(view self) -> Bool { return self.kern_pairs > 0 }
+
+  /// The glyph of a Unicode code point, or 0 (the missing glyph) when the font has none or `cp` is not a scalar
+  /// value.
+  fn glyph_index(view self, cp: Int) -> Int {
+    if cp < 0 || cp > 1114111 { return 0 }
+    if cp >= 55296 && cp <= 57343 { return 0 }
+    var g = 0
+    if self.cmap_format == 12 { g = self.lookup12(cp) } else { g = self.lookup4(cp) }
+    if g >= self.glyph_count { return 0 }
+    return g
+  }
+
+  /// True when the font maps `cp` to a glyph other than the missing glyph.
+  fn has_glyph(view self, cp: Int) -> Bool { return self.glyph_index(cp) != 0 }
+
+  /// Internal. The glyph of a code point in a format 12 map (binary search over validated groups).
+  fn lookup12(view self, cp: Int) -> Int {
+    var lo = 0
+    var hi = self.cmap_count
+    let base = self.cmap + 16
+    while lo < hi {
+      let mid = (lo + hi) / 2
+      let at = base + 12 * mid
+      let start = u32(self.data, at)
+      let end = u32(self.data, at + 4)
+      if cp < start {
+        hi = mid
+      } else if cp > end {
+        lo = mid + 1
+      } else {
+        return u32(self.data, at + 8) + (cp - start)
+      }
+    }
+    return 0
+  }
+
+  /// Internal. The glyph of a code point in a format 4 map (binary search over validated segments).
+  fn lookup4(view self, cp: Int) -> Int {
+    if cp > 65535 { return 0 }
+    let seg = self.cmap_count
+    let ends = self.cmap + 14
+    let starts = self.cmap + 16 + 2 * seg
+    let deltas = starts + 2 * seg
+    let offsets = deltas + 2 * seg
+    var lo = 0
+    var hi = seg
+    while lo < hi {
+      let mid = (lo + hi) / 2
+      if u16(self.data, ends + 2 * mid) < cp { lo = mid + 1 } else { hi = mid }
+    }
+    if lo >= seg { return 0 }
+    let start = u16(self.data, starts + 2 * lo)
+    if cp < start { return 0 }
+    let delta = u16(self.data, deltas + 2 * lo)
+    let ro = u16(self.data, offsets + 2 * lo)
+    if ro == 0 { return (cp + delta) % 65536 }
+    let at = offsets + 2 * lo + ro + 2 * (cp - start)
+    if at + 2 > self.cmap + self.cmap_len { return 0 }
+    let g = u16(self.data, at)
+    if g == 0 { return 0 }
+    return (g + delta) % 65536
+  }
+
+  /// The horizontal advance of `glyph` in font units; a glyph the font does not have gets the advance of glyph 0.
+  fn advance(view self, glyph: Int) -> Int {
+    var g = glyph
+    if g < 0 || g >= self.glyph_count { g = 0 }
+    if g >= self.metrics_count { g = self.metrics_count - 1 }
+    return u16(self.data, self.hmtx + 4 * g)
+  }
+
+  /// The kerning between two glyphs in font units (usually negative: the pair moves closer), 0 when the font has
+  /// none for the pair.
+  fn kerning(view self, left: Int, right: Int) -> Int {
+    if self.kern_pairs == 0 || left < 0 || right < 0 || left > 65535 || right > 65535 { return 0 }
+    let key = left * 65536 + right
+    var lo = 0
+    var hi = self.kern_pairs
+    while lo < hi {
+      let mid = (lo + hi) / 2
+      let at = self.kern + 6 * mid
+      let k = u16(self.data, at) * 65536 + u16(self.data, at + 2)
+      if key < k {
+        hi = mid
+      } else if key > k {
+        lo = mid + 1
+      } else {
+        return i16(self.data, at + 4)
+      }
+    }
+    return 0
+  }
+
+  /// True when `glyph` has data in glyf (a space has none and draws nothing).
+  fn has_outline(view self, glyph: Int) -> Bool {
+    if glyph < 0 || glyph >= self.glyph_count { return false }
+    return self.loca_at(glyph + 1) > self.loca_at(glyph)
+  }
+
+  // the bytes of glyph `g` as (offset into data, length), already validated by `parse`
+  /// Internal. Where the bytes of a glyph are, as the offset in the file and the length (both validated by `parse`).
+  fn glyph_span(view self, g: Int) -> Span {
+    let a = self.loca_at(g)
+    let b = self.loca_at(g + 1)
+    return Span { at: self.glyf + a, length: b - a }
+  }
+
+  /// Internal. The offset of glyph `g` inside glyf, from the validated loca table.
+  fn loca_at(view self, g: Int) -> Int {
+    if self.loca_long { return u32(self.data, self.loca + 4 * g) }
+    return 2 * u16(self.data, self.loca + 2 * g)
+  }
+
+  /// The outline of `glyph` in font units, with composite glyphs expanded. A glyph without contours (a space)
+  /// gives an empty outline. Fails, with a message, for a glyph number outside the font, for data that runs past
+  /// its glyph, for more than `limits.MAX_GLYPH_POINTS` points, for components nested deeper than
+  /// `limits.MAX_COMPOSITE_DEPTH` (which includes a glyph that contains itself) or more than
+  /// `limits.MAX_COMPOSITE_PARTS` components, for a component placed by matching points (not supported) and for a
+  /// coordinate outside the range of a 16-bit font unit.
+  fn outline(view self, glyph: Int) -> Result<Outline, String> {
+    if glyph < 0 || glyph >= self.glyph_count { return Err("glyph {glyph} outside the font") }
+    var out = empty_outline()
+    var parts = Parts { seen: 0 }
+    self.load_glyph(glyph, 0, parts, out)?
+    return Ok(move out)
+  }
+
+  /// Internal. Append the points of glyph `g` to `out`, following components up to the depth and part caps.
+  fn load_glyph(view self, g: Int, depth: Int, parts: mut Parts, out: mut Outline) -> Result<Int, String> {
+    if depth > limits.MAX_COMPOSITE_DEPTH { return Err("composite glyphs nested deeper than {limits.MAX_COMPOSITE_DEPTH}") }
+    let sp = self.glyph_span(g)
+    if sp.length == 0 { return Ok(0) }
+    if sp.length < 10 { return Err("glyph {g} shorter than its header") }
+    let contours = i16(self.data, sp.at)
+    if contours >= 0 { return self.load_simple(g, sp, contours, out) }
+    return self.load_composite(g, sp, depth, parts, out)
+  }
+
+  /// Internal. Append the points of a simple glyph, checking every read against the glyph's length.
+  fn load_simple(view self, g: Int, sp: view Span, contours: Int, out: mut Outline) -> Result<Int, String> {
+    if contours == 0 { return Ok(0) }
+    if !have(sp.length, 10, 2 * contours + 2) { return Err("glyph {g} contour ends run past the glyph") }
+    let base = out.xs.len()
+    var last = 0 - 1
+    var ends = List<Int>.new()
+    for k in 0..contours {
+      let e = u16(self.data, sp.at + 10 + 2 * k)
+      if e <= last { return Err("glyph {g} contour ends do not increase") }
+      last = e
+      ends.push(e)
+    }
+    let points = last + 1
+    if base + points > limits.MAX_GLYPH_POINTS { return Err("glyph {g} has more than {limits.MAX_GLYPH_POINTS} points") }
+    let ilen = u16(self.data, sp.at + 10 + 2 * contours)
+    var p = 12 + 2 * contours
+    if !have(sp.length, p, ilen) { return Err("glyph {g} instructions run past the glyph") }
+    p = p + ilen
+    // flags, with repeats
+    var flags = List<Int>.new()
+    while flags.len() < points {
+      if p >= sp.length { return Err("glyph {g} flags run past the glyph") }
+      let f = u8(self.data, sp.at + p)
+      p = p + 1
+      flags.push(f)
+      if has_bit(f, 8) {
+        if p >= sp.length { return Err("glyph {g} flag repeat runs past the glyph") }
+        let rep = u8(self.data, sp.at + p)
+        p = p + 1
+        if flags.len() + rep > points { return Err("glyph {g} flag repeats go past the last point") }
+        for _ in 0..rep { flags.push(f) }
+      }
+    }
+    var xs = List<Int>.new()
+    var x = 0
+    for i in 0..points {
+      let f = flags.at(i)
+      if has_bit(f, 2) {
+        if p >= sp.length { return Err("glyph {g} x coordinates run past the glyph") }
+        let v = u8(self.data, sp.at + p)
+        p = p + 1
+        x = x + (if has_bit(f, 16) { v } else { 0 - v })
+      } else if !has_bit(f, 16) {
+        if !have(sp.length, p, 2) { return Err("glyph {g} x coordinates run past the glyph") }
+        x = x + i16(self.data, sp.at + p)
+        p = p + 2
+      }
+      if x < 0 - 32768 || x > 32767 { return Err("glyph {g} has a coordinate outside 16 bits") }
+      xs.push(x)
+    }
+    var y = 0
+    for i in 0..points {
+      let f = flags.at(i)
+      if has_bit(f, 4) {
+        if p >= sp.length { return Err("glyph {g} y coordinates run past the glyph") }
+        let v = u8(self.data, sp.at + p)
+        p = p + 1
+        y = y + (if has_bit(f, 32) { v } else { 0 - v })
+      } else if !has_bit(f, 32) {
+        if !have(sp.length, p, 2) { return Err("glyph {g} y coordinates run past the glyph") }
+        y = y + i16(self.data, sp.at + p)
+        p = p + 2
+      }
+      if y < 0 - 32768 || y > 32767 { return Err("glyph {g} has a coordinate outside 16 bits") }
+      out.xs.push(xs.at(i))
+      out.ys.push(y)
+      out.on.push(has_bit(flags.at(i), 1))
+    }
+    for k in 0..ends.len() { out.ends.push(base + ends.at(k)) }
+    return Ok(points)
+  }
+
+  /// Internal. Append the components of a composite glyph, each moved and transformed as the glyph says.
+  fn load_composite(view self, g: Int, sp: view Span, depth: Int, parts: mut Parts, out: mut Outline) -> Result<Int, String> {
+    var p = 10
+    var total = 0
+    while true {
+      if !have(sp.length, p, 4) { return Err("glyph {g} component header runs past the glyph") }
+      let flags = u16(self.data, sp.at + p)
+      let child = u16(self.data, sp.at + p + 2)
+      p = p + 4
+      parts.seen = parts.seen + 1
+      if parts.seen > limits.MAX_COMPOSITE_PARTS { return Err("glyph {g} has more than {limits.MAX_COMPOSITE_PARTS} components") }
+      if child >= self.glyph_count { return Err("glyph {g} uses glyph {child}, outside the font") }
+      if !has_bit(flags, 2) { return Err("glyph {g} places a component by matching points, which is not supported") }
+      var dx = 0
+      var dy = 0
+      if has_bit(flags, 1) {
+        if !have(sp.length, p, 4) { return Err("glyph {g} component offsets run past the glyph") }
+        dx = i16(self.data, sp.at + p)
+        dy = i16(self.data, sp.at + p + 2)
+        p = p + 4
+      } else {
+        if !have(sp.length, p, 2) { return Err("glyph {g} component offsets run past the glyph") }
+        let a = u8(self.data, sp.at + p)
+        let b = u8(self.data, sp.at + p + 1)
+        dx = if a >= 128 { a - 256 } else { a }
+        dy = if b >= 128 { b - 256 } else { b }
+        p = p + 2
+      }
+      // the 2 by 2 matrix in 2.14 fixed point: x' = xx * x + yx * y, y' = xy * x + yy * y
+      var xx = 16384
+      var xy = 0
+      var yx = 0
+      var yy = 16384
+      if has_bit(flags, 8) {
+        if !have(sp.length, p, 2) { return Err("glyph {g} component scale runs past the glyph") }
+        xx = i16(self.data, sp.at + p)
+        yy = xx
+        p = p + 2
+      } else if has_bit(flags, 64) {
+        if !have(sp.length, p, 4) { return Err("glyph {g} component scale runs past the glyph") }
+        xx = i16(self.data, sp.at + p)
+        yy = i16(self.data, sp.at + p + 2)
+        p = p + 4
+      } else if has_bit(flags, 128) {
+        if !have(sp.length, p, 8) { return Err("glyph {g} component matrix runs past the glyph") }
+        xx = i16(self.data, sp.at + p)
+        xy = i16(self.data, sp.at + p + 2)
+        yx = i16(self.data, sp.at + p + 4)
+        yy = i16(self.data, sp.at + p + 6)
+        p = p + 8
+      }
+      let first = out.xs.len()
+      let ends_before = out.ends.len()
+      self.load_glyph(child, depth + 1, parts, out)?
+      let identity = xx == 16384 && yy == 16384 && xy == 0 && yx == 0
+      for i in first..out.xs.len() {
+        let x = out.xs.at(i)
+        let y = out.ys.at(i)
+        var nx = x
+        var ny = y
+        if !identity {
+          nx = geom.div_round(xx * x + yx * y, 16384)
+          ny = geom.div_round(xy * x + yy * y, 16384)
+        }
+        nx = nx + dx
+        ny = ny + dy
+        if nx < 0 - 1048576 || nx > 1048576 || ny < 0 - 1048576 || ny > 1048576 { return Err("glyph {g} places a component outside the coordinate range") }
+        out.xs.set(i, nx)
+        out.ys.set(i, ny)
+      }
+      total = total + (out.xs.len() - first)
+      if ends_before > out.ends.len() { return Err("glyph {g} lost contours") }
+      if !has_bit(flags, 32) { break }
+    }
+    return Ok(total)
+  }
+}
+
+struct Span { at: Int, length: Int }
+
+struct Parts { seen: Int }

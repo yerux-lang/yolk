@@ -4,6 +4,32 @@
 
 Needs Yerux 3.2.7 or newer.
 
+Phase 4 of the plan: text.
+
+- `font`: a strict TrueType reader. `parse` and `load` check the directory and the tables head, maxp, hhea, hmtx, loca,
+  cmap (formats 4 and 12) and kern (format 0) once, against the file and against caps; `Font` answers `glyph_index`,
+  `advance`, `kerning`, `has_outline` and `outline` (simple and composite glyphs, with caps on points, nesting and
+  components). PostScript outlines, collections, point-matched components and `GPOS` are not read.
+- `glyph`: `outline_path` (quadratic contours to a `Path`), `rasterize` (a coverage mask by the scan converter of
+  phase 2, no hinting), `scale_fixed` and `scale_signed`.
+- `glyphcache`: `GlyphCache` with a hard byte cap, least-recently-used eviction and counters.
+- `text`: `TextStyle` (size, alignment, box width, ellipsis, line height, kerning), `layout`, `measure`,
+  `font_metrics` and `count_code_points`, with strict UTF-8, `\n`, `\r\n` and `\r` line breaks and a text cap.
+- `Canvas.draw_text`: draws a text with the paint's color or shader, blend mode, clip and clip masks; glyphs are placed
+  at quarter pixels on a pixel baseline. The facade gains `Font`, `GlyphCache`, `TextStyle`, `Align`, `Measure`,
+  `load_font`, `parse_font`, `glyph_cache`, `text_style` and `measure_text`.
+- `limits`: `MIN_GLYPH_CACHE_BYTES`, `GLYPH_ENTRY_OVERHEAD`, `MAX_FONT_TABLE_BYTES`, `MAX_FONT_TABLES`,
+  `MAX_FONT_GLYPHS`, `MAX_GLYPH_POINTS`, `MAX_COMPOSITE_DEPTH`, `MAX_COMPOSITE_PARTS`, `MAX_CMAP_GROUPS`,
+  `MAX_FONT_SIZE`, `MAX_TEXT_BYTES` and `MAX_TEXT_LINES` are new; `MAX_FONT_BYTES`, `MAX_GLYPH_PIXELS` and
+  `MAX_GLYPH_CACHE_BYTES` are now in use.
+- A test font: a subset of Liberation Sans Regular under the SIL Open Font License 1.1, with its license and origin in
+  `tests/fonts/OFL.txt`; `tools/make_font_subset.py` and `tools/make_test_fonts.py` make the fonts of the tests.
+- Output of phases 1 to 3 is unchanged: the 54 earlier goldens are byte for byte the same.
+- Tests: 27 new goldens (81 in all), properties, a negative test for every cap and a broken font for every defect, and
+  deterministic fuzzing of mutated fonts and random text.
+- Benchmarks for phase 4 in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+- Not in this round: hinting, wrapping, `GPOS`, bidirectional or complex scripts, fallback fonts.
+
 Phase 3 of the plan: gradients, clips by path, images and shadows. The baseline JPEG decoder moves to phase 3b.
 
 - `gradient`: `Shader` (linear and radial), `Stop`, `Extend` (clamp, repeat, mirror), built by `linear` and `radial`;

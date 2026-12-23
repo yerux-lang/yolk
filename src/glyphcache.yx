@@ -1,0 +1,194 @@
+// glyphcache: rasterized glyphs kept for reuse. An entry is the mask of one glyph of one font at one pixel size and
+// one quarter-pixel position. The memory is capped: every entry is charged the bytes of its mask plus a fixed
+// overhead, and when a new entry would pass the cap the least recently used entries are dropped first (an LRU
+// list threaded through the slots, a hash table of chains for the lookup). Nothing is allocated for a glyph before
+// the glyph itself has been checked against `limits.MAX_GLYPH_PIXELS`.
+import font
+import glyph
+import limits
+
+const BUCKETS: Int = 8192
+
+/// Counters of a cache since it was made.
+pub struct CacheStats { hits: Int, misses: Int, evictions: Int }
+
+/// A cache of glyph masks with a memory cap. Make one with `glyph_cache`; ask it for a slot with `get` and read the
+/// mask from `masks[slot]`. A slot number is valid until the next call of `get`, which may evict it.
+pub struct GlyphCache {
+  masks: List<glyph.GlyphMask>,
+  key_font: List<Int>,
+  key_glyph: List<Int>,
+  charge: List<Int>,
+  prev: List<Int>,
+  next: List<Int>,
+  chain: List<Int>,
+  buckets: List<Int>,
+  free: List<Int>,
+  head: Int,
+  tail: Int,
+  used: Int,
+  limit: Int,
+  live: Int,
+  hits: Int,
+  misses: Int,
+  evictions: Int,
+}
+
+/// A cache that holds at most `max_bytes` bytes, masks and bookkeeping included. Fails unless `max_bytes` lies in
+/// `limits.MIN_GLYPH_CACHE_BYTES..=limits.MAX_GLYPH_CACHE_BYTES` (the smallest cache can always hold the largest
+/// glyph mask).
+pub fn glyph_cache(max_bytes: Int) -> Result<GlyphCache, String> {
+  if max_bytes < limits.MIN_GLYPH_CACHE_BYTES || max_bytes > limits.MAX_GLYPH_CACHE_BYTES {
+    return Err("glyph cache size {max_bytes} outside {limits.MIN_GLYPH_CACHE_BYTES}..={limits.MAX_GLYPH_CACHE_BYTES}")
+  }
+  var buckets = List<Int>.new()
+  for _ in 0..BUCKETS { buckets.push(0 - 1) }
+  return Ok(GlyphCache {
+    masks: List<glyph.GlyphMask>.new(),
+    key_font: List<Int>.new(),
+    key_glyph: List<Int>.new(),
+    charge: List<Int>.new(),
+    prev: List<Int>.new(),
+    next: List<Int>.new(),
+    chain: List<Int>.new(),
+    buckets: move buckets,
+    free: List<Int>.new(),
+    head: 0 - 1,
+    tail: 0 - 1,
+    used: 0,
+    limit: max_bytes,
+    live: 0,
+    hits: 0,
+    misses: 0,
+    evictions: 0,
+  })
+}
+
+// the part of the key that is not the font: glyph (16 bits), size (10 bits) and quarter (2 bits)
+fn key_of(glyph: Int, size: Int, sub: Int) -> Int { return (glyph * 1024 + size) * 4 + sub }
+
+fn bucket_of(font_id: Int, key: Int) -> Int { return ((font_id % 1048573) * 1000003 + key * 7919) % BUCKETS }
+
+impl GlyphCache {
+  /// Bytes charged right now (never above the cap).
+  fn memory(view self) -> Int { return self.used }
+
+  /// The cap given to `glyph_cache`.
+  fn capacity(view self) -> Int { return self.limit }
+
+  /// How many glyphs are held.
+  fn len(view self) -> Int { return self.live }
+
+  /// Hits, misses and evictions so far.
+  fn stats(view self) -> CacheStats { return CacheStats { hits: self.hits, misses: self.misses, evictions: self.evictions } }
+
+  /// Drop every entry; the counters keep their values.
+  fn clear(mut self) {
+    self.masks.truncate(0)
+    self.key_font.truncate(0)
+    self.key_glyph.truncate(0)
+    self.charge.truncate(0)
+    self.prev.truncate(0)
+    self.next.truncate(0)
+    self.chain.truncate(0)
+    self.free.truncate(0)
+    for i in 0..BUCKETS { self.buckets.set(i, 0 - 1) }
+    self.head = 0 - 1
+    self.tail = 0 - 1
+    self.used = 0
+    self.live = 0
+  }
+
+  /// Internal. Unlink slot `s` from the recency list.
+  fn unlink(mut self, s: Int) {
+    let p = self.prev.at(s)
+    let n = self.next.at(s)
+    if p >= 0 { self.next.set(p, n) } else { self.head = n }
+    if n >= 0 { self.prev.set(n, p) } else { self.tail = p }
+  }
+
+  /// Internal. Put slot `s` first in the recency list.
+  fn push_front(mut self, s: Int) {
+    self.prev.set(s, 0 - 1)
+    self.next.set(s, self.head)
+    if self.head >= 0 { self.prev.set(self.head, s) }
+    self.head = s
+    if self.tail < 0 { self.tail = s }
+  }
+
+  /// Internal. Drop the least recently used entry.
+  fn evict(mut self) {
+    let s = self.tail
+    if s < 0 { return }
+    self.unlink(s)
+    let b = bucket_of(self.key_font.at(s), self.key_glyph.at(s))
+    var at = self.buckets.at(b)
+    var before = 0 - 1
+    while at >= 0 && at != s {
+      before = at
+      at = self.chain.at(at)
+    }
+    if at == s {
+      if before >= 0 { self.chain.set(before, self.chain.at(s)) } else { self.buckets.set(b, self.chain.at(s)) }
+    }
+    self.used = self.used - self.charge.at(s)
+    self.live = self.live - 1
+    self.masks.set(s, glyph.empty_mask())
+    self.charge.set(s, 0)
+    self.key_font.set(s, 0 - 1)
+    self.free.push(s)
+    self.evictions = self.evictions + 1
+  }
+
+  /// The slot that holds the mask of `glyph` of `f` at `size` pixels with the pen `sub` quarters right of a pixel
+  /// boundary, rasterizing it first when it is not there (the entry becomes the most recent one, and the least
+  /// recent ones are dropped until the charge fits the cap). The mask is `masks[slot]`; it stays valid until the next
+  /// call. Fails like `glyph.rasterize`.
+  fn get(mut self, f: view font.Font, glyph_id: Int, size: Int, sub: Int) -> Result<Int, String> {
+    if glyph_id < 0 || glyph_id > 65535 { return Err("glyph {glyph_id} outside the font") }
+    if size < 1 || size > limits.MAX_FONT_SIZE { return Err("font size {size} outside 1..={limits.MAX_FONT_SIZE}") }
+    if sub < 0 || sub > 3 { return Err("sub-pixel position {sub} outside 0..=3") }
+    let id = f.identity()
+    let key = key_of(glyph_id, size, sub)
+    let b = bucket_of(id, key)
+    var at = self.buckets.at(b)
+    while at >= 0 {
+      if self.key_font.at(at) == id && self.key_glyph.at(at) == key {
+        self.hits = self.hits + 1
+        if self.head != at {
+          self.unlink(at)
+          self.push_front(at)
+        }
+        return Ok(at)
+      }
+      at = self.chain.at(at)
+    }
+    self.misses = self.misses + 1
+    let m = glyph.rasterize(f, glyph_id, size, sub)?
+    let cost = m.data.len() + limits.GLYPH_ENTRY_OVERHEAD
+    while self.used + cost > self.limit && self.tail >= 0 { self.evict() }
+    var s = 0 - 1
+    if self.free.is_empty() {
+      s = self.masks.len()
+      self.masks.push(move m)
+      self.key_font.push(id)
+      self.key_glyph.push(key)
+      self.charge.push(cost)
+      self.prev.push(0 - 1)
+      self.next.push(0 - 1)
+      self.chain.push(self.buckets.at(b))
+    } else {
+      s = self.free.pop()
+      self.masks.set(s, move m)
+      self.key_font.set(s, id)
+      self.key_glyph.set(s, key)
+      self.charge.set(s, cost)
+      self.chain.set(s, self.buckets.at(b))
+    }
+    self.buckets.set(b, s)
+    self.push_front(s)
+    self.used = self.used + cost
+    self.live = self.live + 1
+    return Ok(s)
+  }
+}

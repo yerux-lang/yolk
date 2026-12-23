@@ -3,6 +3,7 @@
 import pathscenes
 import scenes
 import scenes3
+import textscenes
 
 test "golden solid" { scenes.check_golden("solid", scenes.scene_solid()) }
 test "golden rects" { scenes.check_golden("rects", scenes.scene_rects()) }
@@ -59,3 +60,31 @@ test "golden g3 image rotated" { scenes.check_golden("g3_image_rotated", scenes3
 test "golden g3 image opacity" { scenes.check_golden("g3_image_opacity", scenes3.scene_image_opacity()) }
 test "golden g3 image part clipped" { scenes.check_golden("g3_image_part_clipped", scenes3.scene_image_part_clipped()) }
 test "golden g3 shadows" { scenes.check_golden("g3_shadows", scenes3.scene_shadows()) }
+
+test "golden t4 hello" { scenes.check_golden("t4_hello", textscenes.scene_hello()) }
+test "golden t4 sizes" { scenes.check_golden("t4_sizes", textscenes.scene_sizes()) }
+test "golden t4 title" { scenes.check_golden("t4_title", textscenes.scene_title()) }
+test "golden t4 paragraph" { scenes.check_golden("t4_paragraph", textscenes.scene_paragraph()) }
+test "golden t4 latin1" { scenes.check_golden("t4_latin1", textscenes.scene_latin1()) }
+test "golden t4 align" { scenes.check_golden("t4_align", textscenes.scene_align()) }
+test "golden t4 anchor" { scenes.check_golden("t4_anchor", textscenes.scene_anchor()) }
+test "golden t4 ellipsis" { scenes.check_golden("t4_ellipsis", textscenes.scene_ellipsis()) }
+test "golden t4 lines" { scenes.check_golden("t4_lines", textscenes.scene_lines()) }
+test "golden t4 alpha" { scenes.check_golden("t4_alpha", textscenes.scene_alpha()) }
+test "golden t4 gradient linear" { scenes.check_golden("t4_gradient_linear", textscenes.scene_gradient_linear()) }
+test "golden t4 gradient radial" { scenes.check_golden("t4_gradient_radial", textscenes.scene_gradient_radial()) }
+test "golden t4 punch" { scenes.check_golden("t4_punch", textscenes.scene_punch()) }
+test "golden t4 subpixel" { scenes.check_golden("t4_subpixel", textscenes.scene_subpixel()) }
+test "golden t4 kerning" { scenes.check_golden("t4_kerning", textscenes.scene_kerning()) }
+test "golden t4 clip rect" { scenes.check_golden("t4_clip_rect", textscenes.scene_clip_rect()) }
+test "golden t4 clip path" { scenes.check_golden("t4_clip_path", textscenes.scene_clip_path()) }
+test "golden t4 translate" { scenes.check_golden("t4_translate", textscenes.scene_translate()) }
+test "golden t4 tiny shapes" { scenes.check_golden("t4_tiny_shapes", textscenes.scene_tiny_shapes()) }
+test "golden t4 tiny format12" { scenes.check_golden("t4_tiny_format12", textscenes.scene_tiny_format12()) }
+test "golden t4 missing" { scenes.check_golden("t4_missing", textscenes.scene_missing()) }
+test "golden t4 tab digits" { scenes.check_golden("t4_tab_digits", textscenes.scene_tab_digits()) }
+test "golden t4 path rotated" { scenes.check_golden("t4_path_rotated", textscenes.scene_path_rotated()) }
+test "golden t4 path stroke" { scenes.check_golden("t4_path_stroke", textscenes.scene_path_stroke()) }
+test "golden t4 large glyph" { scenes.check_golden("t4_large_glyph", textscenes.scene_large_glyph()) }
+test "golden t4 over gradient" { scenes.check_golden("t4_over_gradient", textscenes.scene_over_gradient()) }
+test "golden t4 small" { scenes.check_golden("t4_small", textscenes.scene_small()) }

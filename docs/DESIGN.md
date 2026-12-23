@@ -126,11 +126,73 @@ window. This page records the decisions that shape the code.
   dimensions and memory) and the extra blend modes. No Python imaging library is installed here to make test files, so
   the decoder needs its own fixtures and a second reader to compare with, which does not fit in this round.
 
+## Decisions of phase 4 (fonts and text)
+
+- **The test font.** `tests/fonts/sans-subset.ttf` is a subset of Liberation Sans Regular (version 2 as packaged by
+  Debian), under the SIL Open Font License 1.1, whose text is in `tests/fonts/OFL.txt` with the origin and the list of
+  changes. It was chosen because it was already on the machine, has metrics close to the sans-serif faces of most
+  interfaces, ships pair kerning, and its license allows redistribution of a modified subset. The license requires that
+  a modified version does not use the Reserved Font Name: the subset has no `name` table at all and the repository
+  calls it "the test font". `tools/make_font_subset.py` (standard library only) makes it from the full file: ASCII,
+  Latin-1 and nine punctuation marks (213 glyphs, 15,856 bytes), without hinting, names or OS/2 data, with glyph
+  instructions stripped and `cmap`, `kern`, `hmtx`, `loca` and `glyf` rewritten. Fonts of the library's own tests
+  (`tiny.ttf` and the `bad_*.ttf` series) are written by `tools/make_test_fonts.py` and have no license issue: every
+  shape in them is a few lines of the script. The OFL applies to the font files only; Yolk stays MIT or Apache-2.0.
+- **The reader is strict, and validates once.** `font.parse` checks the table directory (count, offsets and lengths
+  against the file, no repeated name, a cap on each table), then every table it needs: `head` (magic, units per em
+  16 to 16384, loca format), `maxp` (version 1.0, glyph count), `hhea` and `hmtx` (counts against lengths), `loca`
+  (offsets that never decrease and never leave `glyf`, checked entry by entry), `cmap` (format 4 segments sorted,
+  disjoint, ending at 0xFFFF, every glyph array read inside the table; format 12 groups sorted, disjoint, below
+  U+10FFFF, capped in number) and `kern` (format 0 pairs sorted so a binary search is sound). Lookups afterwards read
+  through helpers that bound-check again and answer 0 when out of range, so a bug in the validation cannot turn into a
+  read outside the file. Not read, on purpose: PostScript outlines (`OTTO`), collections, variable fonts, `GPOS`
+  kerning, vertical metrics, color glyphs, and the instructions of a glyph (skipped, never run). Checksums are not
+  verified. A `kern` table of an unknown version or kind means "no kerning", not an error.
+- **Glyphs are checked when they are asked for.** `Font.outline` fails with a message for a glyph that runs past its
+  length, has contour ends that do not increase, claims more than `MAX_GLYPH_POINTS` points (8,192, components
+  included), has coordinates outside 16 bits, or has components nested deeper than `MAX_COMPOSITE_DEPTH` (6) or more
+  than `MAX_COMPOSITE_PARTS` (128) of them in all. The depth cap is also what stops a glyph that contains itself or a
+  cycle of two; the part cap stops the other bomb, a tree of composites with few levels and a high fan-out. A component
+  placed by matching points (rare) is refused. Component offsets are not scaled by the component matrix; the 2.14
+  matrix is applied with rounded integer division. Drawing skips a glyph that fails and draws the rest, because a
+  broken glyph in a font must not blank a whole screen; the glyph calls themselves report the error.
+- **From outline to pixels.** `glyph.outline_path` turns the quadratic contours into a `Path` at the pixel size (24.8,
+  y flipped, the run of off-curve points implied by midpoints, a contour of only off-curve points starting at a
+  midpoint) and `glyph.rasterize` fills it non-zero with the phase 2 scan converter into an 8-bit mask. There is no
+  hinting: stems are not snapped, so small sizes look softer than in a hinted renderer, and the baseline is on a
+  pixel boundary. The mask size is checked against `MAX_GLYPH_PIXELS` before any pixel is reserved; sizes are whole
+  pixels from 1 to 512.
+- **Quarter-pixel positions, whole-pixel baseline.** The pen position of a glyph is rounded to the nearest quarter of
+  a pixel and the glyph is rasterized for that quarter (four masks at most per glyph and size). Advances are scaled
+  and rounded to 1/256 pixel one by one, so the width of a line is exactly the sum of its advances plus kerning, and
+  the text does not drift with the number of glyphs. Doubling the size doubles the measures exactly when the font's
+  units per em divide evenly (the test font has 2,048, so 16 and 32 pixels agree exactly) and within one 1/256 pixel
+  per glyph otherwise; vertical metrics are rounded to whole pixels, so they may differ by one pixel.
+- **The cache.** An entry is keyed by the CRC-32 of the font file, the glyph, the size and the quarter. It is charged
+  its mask plus a fixed 128 bytes of bookkeeping and the cap is a hard limit: before an insertion the least recently
+  used entries (a list threaded through the slots, `O(1)`) are dropped until the new one fits. The smallest cache is
+  `MIN_GLYPH_CACHE_BYTES` (1 MiB and change) so that the largest mask always fits alone; the largest is 16 MiB. The
+  lookup is a table of 8,192 chains. `Canvas.draw_text` takes the cache as an argument, so one cache can serve many
+  canvases and fonts and the caller decides its life.
+- **Text layout is deliberately small.** One code point is one glyph; the font's `cmap` is the only shaping. Lines
+  break at `\n`, `\r\n` or a lone `\r`; there is no wrapping, because paragraphs are the job of Yonder, which knows
+  its own widths. Control characters take no room, a tab is four spaces, a missing glyph draws the font's glyph 0.
+  UTF-8 is decoded strictly (no overlong forms, surrogates, values above U+10FFFF or stray bytes): invalid text is an
+  error and nothing is drawn. A box width with an ellipsis shortens each line to fit: it drops glyphs and the spaces
+  before the cut and appends U+2026, or three full stops when the font has no ellipsis, or just cuts when it has
+  neither; a box too narrow for the ellipsis leaves the line empty.
+- **Anchor and box.** Without a box, `x` is the anchor of the alignment (left edge, centre or right edge of each
+  line). With a box (`with_max_width`) the line is aligned inside the interval `x` to `x + width`. `y` is the baseline
+  of the first line; `text.font_metrics` gives the ascent to place a line by its top.
+- **Paint.** Text blends exactly like a path fill: the paint's color or shader, its blend mode, the clip rectangle and
+  the clip masks all apply, through the same `span.blend_span`; the mask coverage plays the part of the edge coverage.
+  A shader's geometry is in canvas coordinates, as for paths. The paint width is ignored.
+- **Not provided:** hinting, subpixel (LCD) rendering, rotated or scaled text drawn from the cache (outline a glyph
+  with `glyph.outline_path` and use `Path.transform` and `fill_path` for that), bold or italic synthesis, fallback
+  fonts, `GPOS` features, vertical text, emoji, wrapping.
+
 ## Open decisions
 
-- **Free font for the text tests (phase 4).** Candidates under an open license: DejaVu Sans (free license, broad
-  coverage), Roboto (Apache-2.0), Inter or Noto Sans (SIL OFL). The choice waits for the font reader; the license of the
-  file chosen must be checked and shipped next to it.
 - Whether phase 5 includes mouse events in the window or only presents the picture.
 - A vector-graphics (SVG) rasterizer of our own: out of this plan, a possible phase 6.
 
@@ -142,18 +204,18 @@ window. This page records the decisions that shape the code.
 | 2 | `path`, curve flattening, edge list, scan conversion with exact area coverage, non-zero and even-odd, stroking, rounded rectangles, ovals | done in the working tree (unreleased) |
 | 3 | `paint` shaders and gradients, clip by path and mask, `image` with nearest and bilinear sampling, shadow by blur | done in the working tree (unreleased); more blend modes and JPEG decode move to 3b |
 | 3b | baseline JPEG decoder with strict caps, the blend modes Yonder asks for | planned |
-| 4 | TrueType reader, glyph outlines, glyph cache with a byte budget, basic shaping, text measurement | planned |
+| 4 | TrueType reader, glyph outlines, glyph cache with a byte budget, basic shaping, text measurement | done in the working tree (unreleased) |
 | 5 | Yonder integration: display list to surface, repaint of a dirty region, a GTK window | planned |
 
 ## Planned modules
 
-`codec_jpeg`, `font`, `glyph`, `glyphcache`, `text`
-join the modules that exist today (`path`, `edge`, `scan` and `stroke` arrived in phase 2; `gradient`, `mask`, `span`,
-`image` and `shadow` in phase 3, where the clip lives in `canvas` and `mask`). Their caps already have constants in `limits.yx`.
+`codec_jpeg` joins the modules that exist today (`path`, `edge`, `scan` and `stroke` arrived in phase 2; `gradient`,
+`mask`, `span`, `image` and `shadow` in phase 3, where the clip lives in `canvas` and `mask`; `font`, `glyph`,
+`glyphcache` and `text` in phase 4). Its caps already have constants in `limits.yx`.
 
 ## Risks
 
 The main one is the speed of pixel loops in a language without vector instructions and with checks always on.
 Phase 1 measured it (see [Benchmarks](BENCHMARKS.md)): a fill of 1 Mpx costs a few milliseconds, so the budget of
 the plan (under half a second for a megapixel, under 100 ms for a typical interface frame) is met with a wide margin
-for rectangles. The paths and text of phases 2 and 4 are the loops to measure next.
+for rectangles. Phases 2 to 4 measured the paths, shaders and text: a 2,000-character paragraph costs about ten milliseconds.

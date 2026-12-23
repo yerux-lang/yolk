@@ -21,11 +21,11 @@ pub const MAX_STROKE_POINTS: Int = 1000000
 pub const MAX_SAVE_DEPTH: Int = 64
 /// Largest number of color stops of one gradient.
 pub const MAX_GRADIENT_STOPS: Int = 64
-/// Largest mask of one glyph, in pixels (reserved for phase 4).
+/// Largest mask of one glyph, in pixels.
 pub const MAX_GLYPH_PIXELS: Int = 1048576
-/// Largest font file, in bytes (reserved for phase 4).
+/// Largest font file, in bytes.
 pub const MAX_FONT_BYTES: Int = 33554432
-/// Largest glyph cache, in bytes (reserved for phase 4).
+/// Largest glyph cache, in bytes.
 pub const MAX_GLYPH_CACHE_BYTES: Int = 16777216
 /// Largest number of pixels a decoder accepts, checked against the header before any buffer is reserved.
 pub const MAX_DECODED_PIXELS: Int = 33554432
@@ -45,3 +45,27 @@ pub const MAX_TRANSFORM_TERM: Int = 4194304
 pub const MAX_BLUR_RADIUS: Int = 128
 /// Largest pixel count of the buffer a blur or a shadow works on, margins included.
 pub const MAX_BLUR_PIXELS: Int = 4194304
+/// Smallest glyph cache, in bytes: room for the largest glyph mask and the bookkeeping of an entry.
+pub const MIN_GLYPH_CACHE_BYTES: Int = 1052672
+/// Bytes charged to the cache for every entry besides its mask (the slot, its links and its key).
+pub const GLYPH_ENTRY_OVERHEAD: Int = 128
+/// Largest table of a font file, in bytes.
+pub const MAX_FONT_TABLE_BYTES: Int = 16777216
+/// Largest number of tables in a font file directory.
+pub const MAX_FONT_TABLES: Int = 64
+/// Largest number of glyphs of a font (the field that counts them has 16 bits).
+pub const MAX_FONT_GLYPHS: Int = 65535
+/// Largest number of points of one glyph, components of a composite glyph included.
+pub const MAX_GLYPH_POINTS: Int = 8192
+/// Deepest nesting of composite glyphs.
+pub const MAX_COMPOSITE_DEPTH: Int = 6
+/// Largest number of components visited while loading one glyph, nested ones included.
+pub const MAX_COMPOSITE_PARTS: Int = 128
+/// Largest number of groups of a format 12 character map.
+pub const MAX_CMAP_GROUPS: Int = 65536
+/// Largest font size, in pixels.
+pub const MAX_FONT_SIZE: Int = 512
+/// Largest text one call draws or measures, in bytes.
+pub const MAX_TEXT_BYTES: Int = 1048576
+/// Largest number of lines of one text.
+pub const MAX_TEXT_LINES: Int = 16384

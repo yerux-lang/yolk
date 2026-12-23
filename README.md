@@ -11,10 +11,10 @@ Yerux 3.2.7 or newer. New here? Read [Getting started](docs/getting-started.md);
 [API](docs/API.txt) · [Stability](docs/STABILITY.md) · [Benchmarks](docs/BENCHMARKS.md) · [Testing](docs/testing.md) ·
 [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
 
-Status: **0.1.0 released, phase 3 of 5 in the working tree (see the [changelog](CHANGELOG.md)).** Surfaces, colors,
+Status: **0.1.0 released, phase 4 of 5 in the working tree (see the [changelog](CHANGELOG.md)).** Surfaces, colors,
 rectangles, lines, clipping by rectangle and by path, PNG reading and writing, anti-aliased paths with curves, fills
-and strokes, linear and radial gradients, scaled and transformed images and soft shadows work and are tested. JPEG
-reading (phase 3b) and text (phase 4) come next (see the table below).
+and strokes, linear and radial gradients, scaled and transformed images, soft shadows and text in TrueType fonts work
+and are tested. JPEG reading (phase 3b) and the window of Yonder (phase 5) come next (see the table below).
 
 ```toml
 [dependencies]
@@ -62,6 +62,13 @@ Path coordinates are 24.8 fixed point (256 units to a pixel), so curves and edge
   one is an exact copy.
 - **Shadows and blur**: `draw_shadow` and `draw_shadow_rect` tint a blurred copy of a shape; `blur` blurs a surface.
   The blur is three box passes per axis (close to a Gaussian), with the radius and the pixel count capped.
+- **Text**: `load_font` reads a TrueType font strictly (head, maxp, hhea, hmtx, cmap formats 4 and 12, loca, glyf with
+  simple and composite glyphs, kern format 0), validating every offset and length and capping tables, glyphs, points
+  and nesting. Glyph outlines become paths and are filled with the same exact-area scan as any shape (no hinting), into
+  masks kept in a `GlyphCache` with a hard memory cap and least-recently-used eviction. `Canvas.draw_text` lays out a
+  string (strict UTF-8, line breaks, kerning, left, centre or right alignment, a box width with an ellipsis), places
+  glyphs at quarter-pixel positions on a pixel baseline and blends them with the paint: color or shader, blend mode,
+  clip and clip masks. `measure_text` gives the size without drawing. A text of 2,000 characters takes about 10 ms.
 - **Blending**: source-over, source, clear, destination-in and destination-out, with exact rounded division by 255.
   Blending is done directly on sRGB values; there is no color management.
 - **Numbers**: `Int` throughout. Pixel coordinates are whole pixels; points use 24.8 fixed point and matrices use
@@ -78,7 +85,10 @@ Path coordinates are 24.8 fixed point (256 units to a pixel), so curves and edge
   random paths and of random gradients, clips, images and shadows with coordinates up to the largest integer. Phase 3
   adds 23 goldens (54 in all), properties (a gradient with two equal stops is flat, a clip by an aligned rectangle path
   is `clip_rect`, drawing an image at scale one is a copy, a quarter turn is an exact transposition) and a negative
-  test for each new cap.
+  test for each new cap. Phase 4 adds 27 goldens of text (81 in all), properties (the width of a line is the sum of the
+  advances, doubling the size doubles the measures, empty text draws nothing, cached and fresh glyphs draw the same
+  pixels), a negative test for every cap and for 28 broken fonts, and deterministic fuzzing of mutated fonts and of
+  random text.
 
 ## Coverage against the reference engine
 
@@ -106,8 +116,8 @@ The reference is the mature, full-featured 2D engine this project is sized again
 | PNG decode and encode | yes | 1 |
 | JPEG decode | no | 3b (baseline only) |
 | WebP, GIF, BMP, ICO, AVIF, JPEG encode | no, by design | none |
-| TrueType reading, glyph outlines, glyph cache | no | 4 |
-| Text shaping | basic only (advance and simple kerning) | 4 |
+| TrueType reading, glyph outlines, glyph cache | yes: strict reader (cmap 4 and 12, simple and composite glyphs, kern), outlines through the path rasterizer, a cache with a hard byte cap and LRU eviction; no PostScript outlines, collections or variable fonts | 4 |
+| Text shaping | basic only: one code point is one glyph, advances and pair kerning (`kern`; no `GPOS`), strict UTF-8, line breaks, alignment, ellipsis | 4 |
 | Hinting, complex scripts, bidirectional text | no, by design | none |
 | Color management and ICC profiles | no, sRGB only | none |
 | GPU backends, shader language | no, by design | none |
@@ -122,7 +132,7 @@ The full list is [docs/API.txt](docs/API.txt); every public name has a doc comme
 
 | Module | Holds |
 |---|---|
-| `yolk` | `new_surface`, `canvas`, `rgb`, `rgba`, `hex`, `rect`, `paint`, `stop`, `linear_gradient`, `radial_gradient`, `shaded`, `image_paint`, `blur`, `to_png`, `from_png`, `save_png`, `load_png`, `diff`, `version` |
+| `yolk` | `new_surface`, `canvas`, `rgb`, `rgba`, `hex`, `rect`, `paint`, `stop`, `linear_gradient`, `radial_gradient`, `shaded`, `image_paint`, `blur`, `load_font`, `parse_font`, `glyph_cache`, `text_style`, `measure_text`, `to_png`, `from_png`, `save_png`, `load_png`, `diff`, `version` |
 | `limits` | the caps, as public constants |
 | `color` | `Color`, `rgba`, `rgb`, `hex`, `premultiply`, `unpremultiply`, `div255` |
 | `geom` | `Rect`, `Point`, `Matrix`, `rotate`, `skew`, fixed-point helpers, `clamp_coord`, `div_round` |
@@ -141,6 +151,10 @@ The full list is [docs/API.txt](docs/API.txt); every public name has a doc comme
 | `codec_png` | `encode`, `decode`, `info`, `save`, `load` |
 | `zlib` | `deflate`, `inflate`, `deflate_zlib`, `inflate_zlib`, `adler32` |
 | `diff` | `diff`, `DiffReport` |
+| `font` | `Font`, `parse`, `load`, `Outline`; methods `glyph_index`, `advance`, `kerning`, `outline`, `has_outline`, metrics |
+| `glyph` | `GlyphMask`, `rasterize`, `outline_path`, `scale_fixed`, `scale_signed` |
+| `glyphcache` | `GlyphCache`, `glyph_cache`, `get`, `memory`, `stats`, `clear` |
+| `text` | `TextStyle`, `style`, `Align`, `layout`, `measure`, `font_metrics`, `count_code_points` |
 
 ## Limits
 
@@ -167,23 +181,38 @@ All in `limits.yx`, all checked before memory is reserved.
 | `MAX_TRANSFORM_TERM` | 4,194,304 | a term of an image transform (64.0 in 16.16); also refuses shrinking by more than 256 times |
 | `MAX_BLUR_RADIUS` | 128 | radius of a blur, in pixels |
 | `MAX_BLUR_PIXELS` | 4,194,304 | pixels of a blur or shadow buffer, margins included |
+| `MAX_FONT_BYTES` | 33,554,432 | size of a font file |
+| `MAX_FONT_TABLE_BYTES` | 16,777,216 | size of one table of a font |
+| `MAX_FONT_TABLES` | 64 | tables in the directory of a font |
+| `MAX_FONT_GLYPHS` | 65,535 | glyphs of a font |
+| `MAX_GLYPH_POINTS` | 8,192 | points of one glyph, components included |
+| `MAX_COMPOSITE_DEPTH` | 6 | nesting of composite glyphs |
+| `MAX_COMPOSITE_PARTS` | 128 | components visited for one glyph |
+| `MAX_CMAP_GROUPS` | 65,536 | groups of a format 12 character map |
+| `MAX_FONT_SIZE` | 512 | pixels per em |
+| `MAX_GLYPH_PIXELS` | 1,048,576 | pixels of one glyph mask |
+| `MIN_GLYPH_CACHE_BYTES`, `MAX_GLYPH_CACHE_BYTES` | 1,052,672 and 16,777,216 | bytes a glyph cache may be made to hold |
+| `MAX_TEXT_BYTES` | 1,048,576 | bytes of one text |
+| `MAX_TEXT_LINES` | 16,384 | lines of one text |
 
 The inflated size of a PNG must equal what its header promises, so a decompression bomb stops at that size.
-Constants for phase 4 (`MAX_GLYPH_PIXELS`, ...) are already defined and not yet used. A path that goes over a cap
-is refused with an `Err` before the memory for it is reserved; coordinates are clamped, not refused.
+A path, a font or a text that goes over a cap is refused with an `Err` before the memory for it is reserved; coordinates are clamped, not refused.
 
 ## Performance
 
 A 1024 by 768 surface on one core of a Ryzen 5 4600H: fill 4 ms, a filled circle of radius 380 5 ms, 1,000 small
 paths 22 ms, a thick curved stroke 6 ms, a full-screen three-stop gradient 43 ms (radial 52 ms), 200 small clips by
 path with a gradient fill each 26 ms, a 256 by 256 image scaled to the whole surface 34 ms (bilinear 75 ms), PNG
-encode 210 ms, decode 70 ms. Details and the plan if a later phase is too
+encode 210 ms, decode 70 ms, a paragraph of 2,000 characters 10 ms (a 96 pixel title 1.4 ms cold). Details and the plan if a later phase is too
 slow: [Benchmarks](docs/BENCHMARKS.md).
 
 ## Developing
 
 `bash check.sh` runs everything: the documentation checks, the API listing, the tests, the golden images against a
 second decoder, the example and the benchmark build. See [Testing](docs/testing.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
+
+The test font in `tests/fonts` is a subset of Liberation Sans, under the SIL Open Font License 1.1 (see
+[tests/fonts/OFL.txt](tests/fonts/OFL.txt)); it is test data and not part of the library.
 
 Licensed under either of MIT ([LICENSE-MIT](LICENSE-MIT)) or Apache-2.0 ([LICENSE-APACHE](LICENSE-APACHE)), at your
 option.

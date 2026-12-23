@@ -67,6 +67,33 @@ fn blob() -> yolk.Surface {
 `translate`, `scale`, `rotate` (16.16 degrees), `skew` and `concat`; stroke widths are in device pixels, so transform
 first. Every call returns a `Result`: `Err` means the path or the width is over a cap and nothing was drawn.
 
+## Text
+
+Text needs a TrueType font (`yolk.load_font(path)`; PostScript-outline fonts and collections are refused), a glyph
+cache (`yolk.glyph_cache(bytes)`, which owns the memory the rasterized glyphs take and drops the least recently used
+ones when it is full) and a style. `Canvas.draw_text` takes `x` as the anchor of the alignment and `y` as the baseline
+of the first line; the paint gives the color or shader, the blend mode and the clip applies. Sizes are whole pixels,
+text must be valid UTF-8, and lines break at `\n`.
+
+```yerux
+import yolk
+
+fn label() -> yolk.Surface {
+  let font = yolk.load_font("tests/fonts/sans-subset.ttf").unwrap()
+  var cache = yolk.glyph_cache(4 * 1024 * 1024).unwrap()
+  var c = yolk.canvas(yolk.new_surface(160, 40).unwrap())
+  c.clear(yolk.white())
+  let style = yolk.text_style(20).with_max_width(150).with_ellipsis(true)
+  let _ = c.draw_text(font, cache, "Text in pure Yerux, shortened to fit", 6, 26, style, yolk.paint(yolk.black()))
+  return c.into_surface()
+}
+```
+
+`yolk.measure_text(font, text, style)` gives the width (24.8 fixed point), the height and the number of lines without
+drawing; `text.layout` gives the position of every glyph. `with_align`, `with_line_height` and `with_kerning` change
+the rest of the style. A glyph can also be used as a shape: `glyph.outline_path` returns a `Path` that
+`Path.transform` can rotate or scale before `fill_path` or `stroke_path`.
+
 ## Clip, translate, save and restore
 
 `translate(dx, dy)` moves the origin by whole pixels. `clip_rect(r)` narrows the clip to `r` in the translated

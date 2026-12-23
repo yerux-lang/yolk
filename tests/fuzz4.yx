@@ -1,0 +1,171 @@
+// Deterministic fuzzing of phase 4: fonts with bytes flipped, runs overwritten, truncated and spliced; random text,
+// sizes and positions. A fixed seed and a generator of our own make a failure the same failure every run. Nothing
+// may panic, hang or reserve memory beyond its cap; a font is either refused or every call on it is well-defined.
+import font
+import glyph
+import glyphcache
+import limits
+import text
+import yolk
+import std.fs
+
+struct Rng { state: Int }
+
+impl Rng {
+  fn next(mut self) -> Int {
+    self.state = (self.state * 1103515245 + 12345) % 2147483648
+    return self.state / 8
+  }
+  fn below(mut self, n: Int) -> Int { return self.next() % n }
+  fn range(mut self, lo: Int, hi: Int) -> Int { return lo + self.below(hi - lo + 1) }
+}
+
+fn mutate(src: view [UInt8], rng: mut Rng) -> List<UInt8> {
+  var out = List<UInt8>.new()
+  for i in 0..src.len() { out.push(src[i]) }
+  let kind = rng.below(6)
+  if kind == 0 {
+    // a few flipped bytes
+    for _ in 0..rng.range(1, 6) { out.set(rng.below(out.len()), rng.below(256).to_uint8()) }
+  } else if kind == 1 {
+    // a run of 0xFF or 0x00 bytes
+    let at = rng.below(out.len())
+    let v = if rng.below(2) == 0 { 255 } else { 0 }
+    for k in 0..rng.range(1, 24) {
+      if at + k < out.len() { out.set(at + k, v.to_uint8()) }
+    }
+  } else if kind == 2 {
+    // the header and directory area is hit harder
+    let span = if out.len() < 220 { out.len() } else { 220 }
+    for _ in 0..rng.range(1, 4) { out.set(rng.below(span), rng.below(256).to_uint8()) }
+  } else if kind == 3 {
+    // truncated
+    out.truncate(rng.below(out.len()))
+  } else if kind == 4 {
+    // a 16-bit field set to an extreme
+    let at = rng.below(out.len() - 1)
+    out.set(at, 255u8)
+    out.set(at + 1, 255u8)
+  } else {
+    // a block copied over another place
+    let from = rng.below(out.len())
+    let to = rng.below(out.len())
+    for k in 0..rng.range(1, 40) {
+      if from + k < out.len() && to + k < out.len() { out.set(to + k, out.at(from + k)) }
+    }
+  }
+  return out
+}
+
+fn probe(f: view font.Font, cache: mut glyphcache.GlyphCache, rng: mut Rng) {
+  let n = if f.glyphs() < 48 { f.glyphs() } else { 48 }
+  for g in 0..n {
+    match f.outline(g) {
+      Ok(o) => {
+        assert(o.xs.len() == o.ys.len() && o.xs.len() == o.on.len())
+        assert(o.xs.len() <= limits.MAX_GLYPH_POINTS)
+        var last = 0 - 1
+        for k in 0..o.ends.len() {
+          assert(o.ends.at(k) > last && o.ends.at(k) < o.xs.len())
+          last = o.ends.at(k)
+        }
+        match glyph.rasterize(f, g, rng.range(1, 80), rng.below(4)) {
+          Ok(m) => {
+            assert(m.data.len() == m.width * m.height && m.data.len() <= limits.MAX_GLYPH_PIXELS)
+          }
+          Err(_) => { }
+        }
+      }
+      Err(_) => { }
+    }
+  }
+  for _ in 0..12 {
+    let cp = rng.range(0, 70000)
+    assert(f.glyph_index(cp) < f.glyphs())
+    let g = rng.below(f.glyphs() + 5)
+    let _ = f.advance(g)
+    let _ = f.kerning(g, rng.below(f.glyphs() + 5))
+  }
+  var c = yolk.canvas(yolk.new_surface(72, 40).unwrap())
+  let r = c.draw_text(f, cache, "AB Cé€ g", 2, 28, text.style(rng.range(4, 30)), yolk.paint(yolk.black()))
+  assert(r.is_ok())
+  assert(cache.memory() <= cache.capacity())
+}
+
+fn run_font(name: view String, rounds: Int, seed: Int) -> Int {
+  let src = fs.read_bytes("tests/fonts/{name}.ttf").unwrap()
+  var rng = Rng { state: seed }
+  var cache = glyphcache.glyph_cache(limits.MIN_GLYPH_CACHE_BYTES).unwrap()
+  var accepted = 0
+  for _ in 0..rounds {
+    let bytes = mutate(src, rng)
+    match font.parse(bytes) {
+      Ok(f) => {
+        accepted = accepted + 1
+        probe(f, cache, rng)
+      }
+      Err(_) => { }
+    }
+  }
+  return accepted
+}
+
+test "mutated copies of the small font" {
+  let accepted = run_font("tiny", 4000, 20261223)
+  // most mutations of glyph data leave the file well-formed, so the glyph parser is reached
+  assert(accepted > 300)
+}
+
+test "mutated copies of the format 12 font with a long loca" {
+  let accepted = run_font("tiny12", 3000, 424242)
+  assert(accepted > 200)
+}
+
+test "mutated copies of the real font" {
+  let accepted = run_font("sans-subset", 500, 7)
+  assert(accepted > 40)
+}
+
+test "random text, sizes and positions" {
+  let f = font.load("tests/fonts/sans-subset.ttf").unwrap()
+  var cache = glyphcache.glyph_cache(limits.MIN_GLYPH_CACHE_BYTES).unwrap()
+  var rng = Rng { state: 99 }
+  var good = 0
+  var bad = 0
+  for _ in 0..1500 {
+    var s = String.new()
+    for _ in 0..rng.below(40) {
+      let k = rng.below(30)
+      if k < 20 {
+        s.push_byte(rng.range(32, 126))
+      } else if k < 23 {
+        s.push_byte(10)
+      } else if k < 26 {
+        s.push_byte(195)
+        s.push_byte(169)
+      } else if k < 28 {
+        s.push_byte(226)
+        s.push_byte(130)
+        s.push_byte(172)
+      } else if k == 28 {
+        s.push_byte(rng.below(256))
+      } else {
+        s.push_byte(rng.below(32))
+      }
+    }
+    let st = text.style(rng.range(0 - 3, 40)).with_max_width(rng.range(0 - 5, 120)).with_ellipsis(rng.below(2) == 0).with_kerning(rng.below(2) == 0)
+    match text.layout(f, s, st) {
+      Ok(l) => {
+        good = good + 1
+        assert(l.xs.len() == l.glyphs.len() && l.lines.len() == l.glyphs.len())
+        assert(l.line_widths.len() == l.line_count)
+        if st.ellipsis && st.max_width > 0 { assert(l.width <= st.max_width * 256) }
+      }
+      Err(_) => { bad = bad + 1 }
+    }
+    var c = yolk.canvas(yolk.new_surface(48, 48).unwrap())
+    let _ = c.draw_text(f, cache, s, rng.range(0 - 50, 50), rng.range(0 - 10, 60), st, yolk.paint(yolk.black()))
+  }
+  assert(good > 500 && bad > 100)
+  assert(cache.memory() <= cache.capacity())
+}

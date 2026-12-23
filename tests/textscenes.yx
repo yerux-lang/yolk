@@ -1,0 +1,334 @@
+// The scenes of the phase 4 goldens (tests/golden/t4_*.png): text in the subset of a real font (tests/fonts/
+// sans-subset.ttf) and in the small font whose every glyph has a known shape (tests/fonts/tiny.ttf).
+import blend
+import font
+import geom
+import glyph
+import glyphcache
+import gradient
+import limits
+import path
+import stroke
+import text
+import yolk
+
+fn px(n: Int) -> Int { return n * 256 }
+
+fn sans() -> font.Font { return font.load("tests/fonts/sans-subset.ttf").unwrap() }
+
+fn tiny() -> font.Font { return font.load("tests/fonts/tiny.ttf").unwrap() }
+
+fn cache() -> glyphcache.GlyphCache { return glyphcache.glyph_cache(limits.MIN_GLYPH_CACHE_BYTES).unwrap() }
+
+fn fresh(w: Int, h: Int) -> yolk.Canvas {
+  var c = yolk.canvas(yolk.new_surface(w, h).unwrap())
+  c.clear(yolk.white())
+  return c
+}
+
+fn ink() -> yolk.Paint { return yolk.paint(yolk.rgb(20, 24, 32)) }
+
+fn say(c: mut yolk.Canvas, f: view font.Font, k: mut glyphcache.GlyphCache, s: view String, x: Int, y: Int, st: view text.TextStyle, p: view yolk.Paint) {
+  let n = c.draw_text(f, k, s, x, y, st, p)
+  assert(n.is_ok())
+}
+
+pub fn scene_hello() -> yolk.Surface {
+  let f = sans()
+  var k = cache()
+  var c = fresh(150, 30)
+  say(c, f, k, "Hello, World!", 6, 21, text.style(16), ink())
+  return c.into_surface()
+}
+
+pub fn scene_sizes() -> yolk.Surface {
+  let f = sans()
+  var k = cache()
+  var c = fresh(330, 210)
+  var y = 4
+  var sizes = List<Int>.new()
+  for s in [8, 9, 10, 11, 12, 14, 16, 20, 24, 32] { sizes.push(s) }
+  for i in 0..sizes.len() {
+    let size = sizes.at(i)
+    y = y + size + size / 4
+    say(c, f, k, "Sphinx of black quartz, judge my vow {size}", 6, y, text.style(size), ink())
+  }
+  return c.into_surface()
+}
+
+pub fn scene_title() -> yolk.Surface {
+  let f = sans()
+  var k = cache()
+  var c = fresh(330, 130)
+  say(c, f, k, "Yolk 4", 8, 96, text.style(96), yolk.paint(yolk.rgb(200, 120, 20)))
+  return c.into_surface()
+}
+
+pub fn scene_paragraph() -> yolk.Surface {
+  let f = sans()
+  var k = cache()
+  var c = fresh(340, 120)
+  let body = String.from("The quick brown fox jumps over the lazy dog.\nPack my box with five dozen liquor jugs.\nHow vexingly quick daft zebras jump!\nWaltz, bad nymph, for quick jigs vex.\n0123456789 +-*/=<> (){{}}[] @#&%")
+  say(c, f, k, body, 8, 18, text.style(14), ink())
+  return c.into_surface()
+}
+
+pub fn scene_latin1() -> yolk.Surface {
+  let f = sans()
+  var k = cache()
+  var c = fresh(480, 120)
+  say(c, f, k, "áéíóú ñ ÜÖÄ ß ç ¿¡ « » € … “q” ‘s’ – —", 6, 22, text.style(18), ink())
+  say(c, f, k, "ÀÈÌÒÙ âêîôû ãõ ø å æ ÿ Ð þ ± × ÷ © ® ° µ", 6, 50, text.style(18), ink())
+  say(c, f, k, "El veloz murciélago hindú comía feliz cardillo y kiwi.", 6, 80, text.style(14), ink())
+  say(c, f, k, "Zwölf Boxkämpfer jagen Viktor quer über den großen Sylter Deich.", 6, 104, text.style(14), ink())
+  return c.into_surface()
+}
+
+pub fn scene_align() -> yolk.Surface {
+  let f = sans()
+  var k = cache()
+  var c = fresh(240, 150)
+  let guide = yolk.paint(yolk.rgb(220, 60, 60))
+  c.draw_rect(yolk.rect(20, 0, 21, 150), guide)
+  c.draw_rect(yolk.rect(220, 0, 221, 150), guide)
+  c.draw_rect(yolk.rect(120, 0, 121, 150), yolk.paint(yolk.rgb(60, 60, 220)))
+  let box = text.style(16).with_max_width(200)
+  say(c, f, k, "left in box\nsecond line", 20, 20, box.with_align(text.Align.Left), ink())
+  say(c, f, k, "centre in box\nsecond line", 20, 66, box.with_align(text.Align.Center), ink())
+  say(c, f, k, "right in box\nsecond line", 20, 112, box.with_align(text.Align.Right), ink())
+  return c.into_surface()
+}
+
+pub fn scene_anchor() -> yolk.Surface {
+  let f = sans()
+  var k = cache()
+  var c = fresh(200, 110)
+  c.draw_rect(yolk.rect(100, 0, 101, 110), yolk.paint(yolk.rgb(60, 60, 220)))
+  say(c, f, k, "Left of the line", 100, 20, text.style(15).with_align(text.Align.Right), ink())
+  say(c, f, k, "Centred on it", 100, 50, text.style(15).with_align(text.Align.Center), ink())
+  say(c, f, k, "Right of the line", 100, 80, text.style(15), ink())
+  return c.into_surface()
+}
+
+pub fn scene_ellipsis() -> yolk.Surface {
+  let f = sans()
+  var k = cache()
+  var c = fresh(260, 190)
+  let guide = yolk.paint(yolk.rgb(230, 190, 190))
+  var y = 20
+  for w in [250, 200, 150, 100, 60, 30] {
+    c.draw_rect(yolk.rect(4, y - 14, 4 + w, y + 5), yolk.paint(yolk.rgb(238, 240, 246)))
+    c.draw_rect(yolk.rect(4 + w, y - 14, 5 + w, y + 5), guide)
+    say(c, f, k, "Measure twice, cut once, and then some", 4, y, text.style(14).with_max_width(w).with_ellipsis(true), ink())
+    y = y + 28
+  }
+  return c.into_surface()
+}
+
+pub fn scene_lines() -> yolk.Surface {
+  let f = sans()
+  var k = cache()
+  var c = fresh(260, 150)
+  say(c, f, k, "natural line height\nsecond\nthird", 6, 16, text.style(14), ink())
+  say(c, f, k, "tight 12\nsecond\nthird", 120, 16, text.style(14).with_line_height(12), yolk.paint(yolk.rgb(30, 110, 60)))
+  say(c, f, k, "loose 30\nsecond\nthird", 6, 80, text.style(14).with_line_height(30), yolk.paint(yolk.rgb(150, 40, 40)))
+  say(c, f, k, "mixed\r\nbreaks\rof\nlines", 160, 80, text.style(14), ink())
+  return c.into_surface()
+}
+
+pub fn scene_alpha() -> yolk.Surface {
+  let f = sans()
+  var k = cache()
+  var c = fresh(240, 110)
+  for i in 0..12 {
+    c.draw_rect(yolk.rect(i * 20, 0, i * 20 + 10, 110), yolk.paint(yolk.rgb(90, 130, 200)))
+  }
+  say(c, f, k, "Translucent", 8, 40, text.style(36), yolk.paint(yolk.rgba(0, 0, 0, 128)))
+  say(c, f, k, "Overlap", 8, 90, text.style(48), yolk.paint(yolk.rgba(255, 255, 255, 190)))
+  return c.into_surface()
+}
+
+pub fn scene_gradient_linear() -> yolk.Surface {
+  let f = sans()
+  var k = cache()
+  var c = fresh(330, 90)
+  var stops = List<yolk.Stop>.new()
+  stops.push(yolk.stop(0, yolk.rgb(220, 40, 40)))
+  stops.push(yolk.stop(32768, yolk.rgb(240, 190, 30)))
+  stops.push(yolk.stop(65536, yolk.rgb(30, 90, 220)))
+  let sh = yolk.linear_gradient(px(8), 0, px(320), 0, stops, gradient.Extend.Clamp).unwrap()
+  say(c, f, k, "Gradient text", 8, 64, text.style(56), yolk.shaded(sh))
+  return c.into_surface()
+}
+
+pub fn scene_gradient_radial() -> yolk.Surface {
+  let f = sans()
+  var k = cache()
+  var c = fresh(260, 130)
+  c.clear(yolk.rgb(30, 30, 40))
+  var stops = List<yolk.Stop>.new()
+  stops.push(yolk.stop(0, yolk.rgb(255, 255, 255)))
+  stops.push(yolk.stop(65536, yolk.rgba(255, 140, 0, 255)))
+  let sh = yolk.radial_gradient(px(110), px(65), px(100), stops, gradient.Extend.Mirror).unwrap()
+  say(c, f, k, "Glow", 10, 95, text.style(96), yolk.shaded(sh))
+  return c.into_surface()
+}
+
+pub fn scene_punch() -> yolk.Surface {
+  let f = sans()
+  var k = cache()
+  var c = fresh(220, 90)
+  c.draw_rect(yolk.rect(0, 0, 220, 90), yolk.paint(yolk.rgb(30, 140, 90)))
+  say(c, f, k, "Punch", 10, 66, text.style(64), yolk.paint(yolk.black()).with_blend(blend.BlendMode.DstOut))
+  return c.into_surface()
+}
+
+pub fn scene_subpixel() -> yolk.Surface {
+  let f = sans()
+  var k = cache()
+  var c = fresh(150, 60)
+  say(c, f, k, "llllllllllll", 4, 18, text.style(13), ink())
+  say(c, f, k, "iiiiiiiiiiii", 4, 36, text.style(13), ink())
+  say(c, f, k, "Illllllll1|||", 4, 54, text.style(11), ink())
+  return c.into_surface()
+}
+
+pub fn scene_kerning() -> yolk.Surface {
+  let f = sans()
+  var k = cache()
+  var c = fresh(260, 120)
+  say(c, f, k, "AVATAR Wa To Yo", 6, 30, text.style(28), ink())
+  say(c, f, k, "AVATAR Wa To Yo", 6, 64, text.style(28).with_kerning(false), yolk.paint(yolk.rgb(150, 40, 40)))
+  say(c, f, k, "AVATAR Wa To Yo", 6, 98, text.style(18), ink())
+  return c.into_surface()
+}
+
+pub fn scene_clip_rect() -> yolk.Surface {
+  let f = sans()
+  var k = cache()
+  var c = fresh(220, 90)
+  assert(c.save().is_ok())
+  c.clip_rect(yolk.rect(20, 10, 150, 60))
+  say(c, f, k, "Clipped text", 10, 50, text.style(40), ink())
+  assert(c.restore())
+  say(c, f, k, "outside", 8, 84, text.style(14), yolk.paint(yolk.rgb(150, 40, 40)))
+  return c.into_surface()
+}
+
+pub fn scene_clip_path() -> yolk.Surface {
+  let f = sans()
+  var k = cache()
+  var c = fresh(160, 160)
+  assert(c.clip_path(path.circle_path_fixed(px(80), px(80), px(70)), path.FillRule.NonZero).is_ok())
+  say(c, f, k, "Round\nclip\nmask", 4, 62, text.style(44), yolk.paint(yolk.rgb(40, 60, 160)))
+  return c.into_surface()
+}
+
+pub fn scene_translate() -> yolk.Surface {
+  let f = sans()
+  var k = cache()
+  var c = fresh(200, 100)
+  for i in 0..4 {
+    c.translate(18, 14)
+    say(c, f, k, "Step {i}", 0, 30, text.style(20), yolk.paint(yolk.rgb(40 + i * 60, 40, 200 - i * 50)))
+  }
+  return c.into_surface()
+}
+
+pub fn scene_tiny_shapes() -> yolk.Surface {
+  let f = tiny()
+  var k = cache()
+  var c = fresh(330, 90)
+  say(c, f, k, "ABCDEF AB", 8, 66, text.style(60), ink())
+  return c.into_surface()
+}
+
+pub fn scene_tiny_format12() -> yolk.Surface {
+  let f = font.load("tests/fonts/tiny12.ttf").unwrap()
+  var k = cache()
+  var c = fresh(200, 90)
+  say(c, f, k, "AB😀F", 8, 66, text.style(60), yolk.paint(yolk.rgb(30, 90, 170)))
+  return c.into_surface()
+}
+
+pub fn scene_missing() -> yolk.Surface {
+  let f = sans()
+  var k = cache()
+  var c = fresh(200, 60)
+  say(c, f, k, "a中b日本語c", 6, 40, text.style(28), ink())
+  return c.into_surface()
+}
+
+pub fn scene_tab_digits() -> yolk.Surface {
+  let f = sans()
+  var k = cache()
+  var c = fresh(250, 110)
+  say(c, f, k, "id\tname\tqty\n1\tbolt\t120\n2\tnut\t45\n3\twasher\t7", 8, 18, text.style(13), ink())
+  say(c, f, k, "0123456789\n9876543210\n1111111111", 150, 18, text.style(13), ink())
+  return c.into_surface()
+}
+
+pub fn scene_path_rotated() -> yolk.Surface {
+  let f = sans()
+  var c = fresh(240, 170)
+  var x = 0
+  let word = String.from("Yolk")
+  for i in 0..word.len() {
+    let g = f.glyph_index(word.byte(i))
+    let o = f.outline(g).unwrap()
+    let shape = glyph.outline_path(o, f.em(), 72, px(x)).unwrap()
+    let turned = shape.transform(geom.translate(px(30), px(130)).concat(geom.rotate(0 - 20 * 65536)))
+    assert(c.fill_path(turned, yolk.paint(yolk.rgb(20 + i * 50, 80, 180 - i * 40)), path.FillRule.NonZero).is_ok())
+    x = x + glyph.scale_fixed(f.advance(g), 72, f.em()) / 256
+  }
+  return c.into_surface()
+}
+
+pub fn scene_path_stroke() -> yolk.Surface {
+  let f = sans()
+  var c = fresh(260, 140)
+  var x = 0
+  let word = String.from("Ag&")
+  for i in 0..word.len() {
+    let g = f.glyph_index(word.byte(i))
+    let o = f.outline(g).unwrap()
+    let shape = glyph.outline_path(o, f.em(), 100, px(x + 8)).unwrap().transform(geom.translate(0, px(100)))
+    assert(c.fill_path(shape, yolk.paint(yolk.rgb(250, 220, 120)), path.FillRule.NonZero).is_ok())
+    assert(c.stroke_path(shape, yolk.paint(yolk.rgb(120, 40, 40)), stroke.stroke(2)).is_ok())
+    x = x + glyph.scale_fixed(f.advance(g), 100, f.em()) / 256
+  }
+  return c.into_surface()
+}
+
+pub fn scene_large_glyph() -> yolk.Surface {
+  let f = sans()
+  var k = cache()
+  var c = fresh(380, 260)
+  say(c, f, k, "g&", 10, 190, text.style(256), yolk.paint(yolk.rgb(40, 90, 150)))
+  return c.into_surface()
+}
+
+pub fn scene_over_gradient() -> yolk.Surface {
+  let f = sans()
+  var k = cache()
+  var c = fresh(250, 70)
+  var stops = List<yolk.Stop>.new()
+  stops.push(yolk.stop(0, yolk.rgb(10, 20, 60)))
+  stops.push(yolk.stop(65536, yolk.rgb(240, 200, 120)))
+  let bg = yolk.linear_gradient(0, 0, px(250), 0, stops, gradient.Extend.Clamp).unwrap()
+  c.draw_rect(yolk.rect(0, 0, 250, 70), yolk.shaded(bg))
+  say(c, f, k, "Light and dark", 10, 48, text.style(34), yolk.paint(yolk.rgb(255, 255, 255)))
+  return c.into_surface()
+}
+
+pub fn scene_small() -> yolk.Surface {
+  let f = sans()
+  var k = cache()
+  var c = fresh(250, 90)
+  var y = 10
+  for s in [6, 7, 8, 9, 10] {
+    y = y + s + 3
+    say(c, f, k, "Small sizes are legible when the stems are crisp {s}", 4, y, text.style(s), ink())
+  }
+  return c.into_surface()
+}

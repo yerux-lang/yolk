@@ -6,3 +6,5 @@
 ^canvas: Canvas\.fn paint_area
 ^shadow: (fn shadow_plane|struct Plane)
 ^gradient: (Shader\.fn fill_span|Kind|enum Kind)
+^font: Font\.fn (lookup12|lookup4|glyph_span|loca_at|load_glyph|load_simple|load_composite)
+^glyphcache: GlyphCache\.fn (unlink|push_front|evict)

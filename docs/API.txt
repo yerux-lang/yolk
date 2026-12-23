@@ -17,6 +17,7 @@ canvas: Canvas.fn draw_line(mut self, x0: Int, y0: Int, x1: Int, y1: Int, p: vie
 canvas: Canvas.fn draw_rect(mut self, r: view geom.Rect, p: view paint.Paint)
 canvas: Canvas.fn draw_shadow(mut self, shape: view path.Path, rule: path.FillRule, dx: Int, dy: Int, radius: Int, c: view color.Color) -> Result<Int, String>
 canvas: Canvas.fn draw_shadow_rect(mut self, r: view geom.Rect, dx: Int, dy: Int, radius: Int, c: view color.Color) -> Result<Int, String>
+canvas: Canvas.fn draw_text(mut self, f: view font.Font, cache: mut glyphcache.GlyphCache, s: view String, x: Int, y: Int, st: view text.TextStyle, p: view paint.Paint) -> Result<Int, String>
 canvas: Canvas.fn fill_circle(mut self, cx: Int, cy: Int, radius: Int, p: view paint.Paint) -> Result<Int, String>
 canvas: Canvas.fn fill_oval(mut self, r: view geom.Rect, p: view paint.Paint) -> Result<Int, String>
 canvas: Canvas.fn fill_path(mut self, shape: view path.Path, p: view paint.Paint, rule: path.FillRule) -> Result<Int, String>
@@ -59,6 +60,24 @@ edge: EdgeList.fn len(view self) -> Int
 edge: fn edge_list(clip: view geom.Rect) -> EdgeList
 edge: fn from_flat(f: view path.Flat, clip: view geom.Rect, dx: Int, dy: Int) -> Result<EdgeList, String>
 edge: struct EdgeList
+font: Font.fn advance(view self, glyph: Int) -> Int
+font: Font.fn ascender(view self) -> Int
+font: Font.fn descender(view self) -> Int
+font: Font.fn em(view self) -> Int
+font: Font.fn gap(view self) -> Int
+font: Font.fn glyph_index(view self, cp: Int) -> Int
+font: Font.fn glyphs(view self) -> Int
+font: Font.fn has_glyph(view self, cp: Int) -> Bool
+font: Font.fn has_kerning(view self) -> Bool
+font: Font.fn has_outline(view self, glyph: Int) -> Bool
+font: Font.fn identity(view self) -> Int
+font: Font.fn kerning(view self, left: Int, right: Int) -> Int
+font: Font.fn outline(view self, glyph: Int) -> Result<Outline, String>
+font: fn empty_outline() -> Outline
+font: fn load(path: view String) -> Result<Font, String>
+font: fn parse(bytes: view [UInt8]) -> Result<Font, String>
+font: struct Font
+font: struct Outline
 geom: Matrix.fn apply(view self, p: view Point) -> Point
 geom: Matrix.fn concat(view self, other: view Matrix) -> Matrix
 geom: Matrix.fn is_identity(view self) -> Bool
@@ -91,6 +110,21 @@ geom: fn translate(x: Int, y: Int) -> Matrix
 geom: struct Matrix
 geom: struct Point
 geom: struct Rect
+glyph: fn empty_mask() -> GlyphMask
+glyph: fn outline_path(o: view font.Outline, upem: Int, size: Int, dx: Int) -> Result<path.Path, String>
+glyph: fn rasterize(f: view font.Font, glyph: Int, size: Int, sub: Int) -> Result<GlyphMask, String>
+glyph: fn scale_fixed(units: Int, size: Int, upem: Int) -> Int
+glyph: fn scale_signed(units: Int, size: Int, upem: Int) -> Int
+glyph: struct GlyphMask
+glyphcache: GlyphCache.fn capacity(view self) -> Int
+glyphcache: GlyphCache.fn clear(mut self)
+glyphcache: GlyphCache.fn get(mut self, f: view font.Font, glyph_id: Int, size: Int, sub: Int) -> Result<Int, String>
+glyphcache: GlyphCache.fn len(view self) -> Int
+glyphcache: GlyphCache.fn memory(view self) -> Int
+glyphcache: GlyphCache.fn stats(view self) -> CacheStats
+glyphcache: fn glyph_cache(max_bytes: Int) -> Result<GlyphCache, String>
+glyphcache: struct CacheStats
+glyphcache: struct GlyphCache
 gradient: Extend.Clamp
 gradient: Extend.Mirror
 gradient: Extend.Repeat
@@ -111,16 +145,25 @@ image: Sampling.Nearest
 image: enum Sampling
 image: fn image_paint() -> ImagePaint
 image: struct ImagePaint
+limits: const GLYPH_ENTRY_OVERHEAD: Int
 limits: const MAX_BLUR_PIXELS: Int
 limits: const MAX_BLUR_RADIUS: Int
 limits: const MAX_CLIP_MASK_BYTES: Int
+limits: const MAX_CMAP_GROUPS: Int
+limits: const MAX_COMPOSITE_DEPTH: Int
+limits: const MAX_COMPOSITE_PARTS: Int
 limits: const MAX_COORD: Int
 limits: const MAX_CURVE_SEGMENTS: Int
 limits: const MAX_DECODED_PIXELS: Int
 limits: const MAX_FLATTENED_EDGES: Int
 limits: const MAX_FONT_BYTES: Int
+limits: const MAX_FONT_GLYPHS: Int
+limits: const MAX_FONT_SIZE: Int
+limits: const MAX_FONT_TABLES: Int
+limits: const MAX_FONT_TABLE_BYTES: Int
 limits: const MAX_GLYPH_CACHE_BYTES: Int
 limits: const MAX_GLYPH_PIXELS: Int
+limits: const MAX_GLYPH_POINTS: Int
 limits: const MAX_GRADIENT_STOPS: Int
 limits: const MAX_INFLATED_BYTES: Int
 limits: const MAX_LINE_WIDTH: Int
@@ -132,7 +175,10 @@ limits: const MAX_STROKE_POINTS: Int
 limits: const MAX_STROKE_WIDTH: Int
 limits: const MAX_SURFACE_PIXELS: Int
 limits: const MAX_SURFACE_SIDE: Int
+limits: const MAX_TEXT_BYTES: Int
+limits: const MAX_TEXT_LINES: Int
 limits: const MAX_TRANSFORM_TERM: Int
+limits: const MIN_GLYPH_CACHE_BYTES: Int
 paint: Paint.fn has_shader(view self) -> Bool
 paint: Paint.fn with_blend(view self, mode: blend.BlendMode) -> Paint
 paint: Paint.fn with_shader(view self, s: view gradient.Shader) -> Paint
@@ -204,17 +250,39 @@ surface: Surface.fn set_stored(mut self, x: Int, y: Int, c: view color.Color) ->
 surface: Surface.fn stored(view self, x: Int, y: Int) -> Option<color.Color>
 surface: fn surface(width: Int, height: Int) -> Result<Surface, String>
 surface: struct Surface
+text: Align.Center
+text: Align.Left
+text: Align.Right
+text: TextStyle.fn with_align(view self, a: Align) -> TextStyle
+text: TextStyle.fn with_ellipsis(view self, on: Bool) -> TextStyle
+text: TextStyle.fn with_kerning(view self, on: Bool) -> TextStyle
+text: TextStyle.fn with_line_height(view self, pixels: Int) -> TextStyle
+text: TextStyle.fn with_max_width(view self, pixels: Int) -> TextStyle
+text: enum Align
+text: fn count_code_points(s: view String) -> Result<Int, String>
+text: fn font_metrics(f: view font.Font, size: Int) -> Result<FontMetrics, String>
+text: fn layout(f: view font.Font, s: view String, st: view TextStyle) -> Result<Layout, String>
+text: fn measure(f: view font.Font, s: view String, st: view TextStyle) -> Result<Measure, String>
+text: fn style(size: Int) -> TextStyle
+text: struct FontMetrics
+text: struct Layout
+text: struct Measure
+text: struct TextStyle
 yolk: fn black() -> Color
 yolk: fn blur(s: view Surface, radius: Int) -> Result<Surface, String>
 yolk: fn canvas(target: Surface) -> Canvas
 yolk: fn diff(a: view Surface, b: view Surface, tolerance: Int) -> DiffReport
 yolk: fn from_png(bytes: view [UInt8]) -> Result<Surface, String>
+yolk: fn glyph_cache(max_bytes: Int) -> Result<GlyphCache, String>
 yolk: fn hex(value: Int) -> Color
 yolk: fn image_paint() -> ImagePaint
 yolk: fn linear_gradient(x0: Int, y0: Int, x1: Int, y1: Int, stops: view [Stop], extend: Extend) -> Result<Shader, String>
+yolk: fn load_font(path: view String) -> Result<Font, String>
 yolk: fn load_png(path: view String) -> Result<Surface, String>
+yolk: fn measure_text(f: view Font, s: view String, st: view TextStyle) -> Result<Measure, String>
 yolk: fn new_surface(width: Int, height: Int) -> Result<Surface, String>
 yolk: fn paint(c: Color) -> Paint
+yolk: fn parse_font(bytes: view [UInt8]) -> Result<Font, String>
 yolk: fn radial_gradient(cx: Int, cy: Int, radius: Int, stops: view [Stop], extend: Extend) -> Result<Shader, String>
 yolk: fn rect(left: Int, top: Int, right: Int, bottom: Int) -> Rect
 yolk: fn rgb(r: Int, g: Int, b: Int) -> Color
@@ -222,6 +290,7 @@ yolk: fn rgba(r: Int, g: Int, b: Int, a: Int) -> Color
 yolk: fn save_png(path: view String, s: view Surface) -> Result<Int, String>
 yolk: fn shaded(s: view Shader) -> Paint
 yolk: fn stop(offset: Int, c: Color) -> Stop
+yolk: fn text_style(size: Int) -> TextStyle
 yolk: fn to_png(s: view Surface) -> Result<List<UInt8>, String>
 yolk: fn transparent() -> Color
 yolk: fn version() -> String

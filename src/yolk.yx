@@ -19,7 +19,10 @@ import codec_png
 import color
 import diff
 import edge
+import font
 import geom
+import glyph
+import glyphcache
 import gradient
 import image
 import limits
@@ -31,6 +34,7 @@ import shadow
 import span
 import stroke
 import surface
+import text
 
 /// The version of the library.
 pub fn version() -> String { return String.from("0.1.0") }
@@ -67,6 +71,16 @@ pub type ImagePaint = image.ImagePaint
 pub type Sampling = image.Sampling
 /// An affine transform in fixed point.
 pub type Matrix = geom.Matrix
+/// A TrueType font, parsed and checked; see `font.parse`.
+pub type Font = font.Font
+/// Rasterized glyphs kept for reuse, with a memory cap; see `glyphcache.glyph_cache`.
+pub type GlyphCache = glyphcache.GlyphCache
+/// Size, alignment, box width, ellipsis, line height and kerning of a text; see `text.style`.
+pub type TextStyle = text.TextStyle
+/// Where the lines of a text sit horizontally: left, centre or right.
+pub type Align = text.Align
+/// The width, height and line count of a text; see `text.measure`.
+pub type Measure = text.Measure
 
 /// A transparent surface; see `surface.surface` for the limits that make it fail.
 pub fn new_surface(width: Int, height: Int) -> Result<Surface, String> { return surface.surface(width, height) }
@@ -134,3 +148,18 @@ pub fn image_paint() -> ImagePaint { return image.image_paint() }
 
 /// Blur every channel of a surface; see `shadow.blur`.
 pub fn blur(s: view Surface, radius: Int) -> Result<Surface, String> { return shadow.blur(s, radius) }
+
+/// Read and parse the TrueType font at `path`; see `font.load`.
+pub fn load_font(path: view String) -> Result<Font, String> { return font.load(path) }
+
+/// Parse a TrueType font held in memory; see `font.parse`.
+pub fn parse_font(bytes: view [UInt8]) -> Result<Font, String> { return font.parse(bytes) }
+
+/// A glyph cache that holds at most `max_bytes` bytes; see `glyphcache.glyph_cache`.
+pub fn glyph_cache(max_bytes: Int) -> Result<GlyphCache, String> { return glyphcache.glyph_cache(max_bytes) }
+
+/// A text style of `size` pixels per em with the defaults of `text.style`.
+pub fn text_style(size: Int) -> TextStyle { return text.style(size) }
+
+/// The size of `s` in font `f` laid out with `st`; see `text.measure`.
+pub fn measure_text(f: view Font, s: view String, st: view TextStyle) -> Result<Measure, String> { return text.measure(f, s, st) }

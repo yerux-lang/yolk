@@ -1,0 +1,297 @@
+// text: laying out a string of text in a font. A text is decoded as strict UTF-8, split into lines at line breaks
+// (`\n`, `\r\n` or a lone `\r`), and every line becomes a row of glyphs placed one advance after the other, with
+// the pair kerning of the font between neighbours. There is no shaping beyond that (no ligatures, no right-to-left
+// text, no combining marks): one code point is one glyph. All measures are integers: horizontal positions and
+// widths in 24.8 fixed point, vertical ones in whole pixels, and the glyph advances are scaled and rounded one by one,
+// so the width of a line is exactly the sum of its advances and kerning.
+//
+// Control characters other than the tab and the line breaks draw nothing and take no room; a tab is as wide as four
+// spaces; a code point the font has no glyph for shows the font's missing glyph.
+import font
+import geom
+import glyph
+import limits
+import std.math as math
+
+/// Where lines sit horizontally: against `x` on the left, centred on `x`, or ending at `x`. With a maximum width
+/// (`TextStyle.with_max_width`) the box runs from `x` to `x` plus that width instead.
+pub enum Align {
+  /// The lines start at the left edge.
+  Left,
+  /// The lines are centred.
+  Center,
+  /// The lines end at the right edge.
+  Right,
+}
+derive Clone for Align
+
+/// How text is laid out: size in pixels per em, alignment, an optional box width in pixels with or without an
+/// ellipsis, the distance between baselines and whether kerning applies.
+pub struct TextStyle { size: Int, align: Align, max_width: Int, ellipsis: Bool, line_height: Int, kerning: Bool }
+
+/// A style of `size` pixels per em: left aligned, no box, no ellipsis, the line height of the font, kerning on.
+pub fn style(size: Int) -> TextStyle {
+  return TextStyle { size: size, align: Align.Left, max_width: 0, ellipsis: false, line_height: 0, kerning: true }
+}
+
+impl TextStyle {
+  /// The same style with another alignment.
+  fn with_align(view self, a: Align) -> TextStyle {
+    return TextStyle { size: self.size, align: a, max_width: self.max_width, ellipsis: self.ellipsis, line_height: self.line_height, kerning: self.kerning }
+  }
+  /// The same style with a box `pixels` wide (0 for none; negative values count as 0). Alignment is relative to the
+  /// box, and with `with_ellipsis` a line wider than the box is shortened to fit.
+  fn with_max_width(view self, pixels: Int) -> TextStyle {
+    return TextStyle { size: self.size, align: self.align, max_width: if pixels < 0 { 0 } else { geom.clamp_coord(pixels) }, ellipsis: self.ellipsis, line_height: self.line_height, kerning: self.kerning }
+  }
+  /// The same style with the ellipsis switched on or off.
+  fn with_ellipsis(view self, on: Bool) -> TextStyle {
+    return TextStyle { size: self.size, align: self.align, max_width: self.max_width, ellipsis: on, line_height: self.line_height, kerning: self.kerning }
+  }
+  /// The same style with `pixels` between baselines (0 for the font's own line height).
+  fn with_line_height(view self, pixels: Int) -> TextStyle {
+    return TextStyle { size: self.size, align: self.align, max_width: self.max_width, ellipsis: self.ellipsis, line_height: if pixels < 0 { 0 } else { geom.clamp_coord(pixels) }, kerning: self.kerning }
+  }
+  /// The same style with kerning on or off.
+  fn with_kerning(view self, on: Bool) -> TextStyle {
+    return TextStyle { size: self.size, align: self.align, max_width: self.max_width, ellipsis: self.ellipsis, line_height: self.line_height, kerning: on }
+  }
+}
+
+/// The vertical metrics of a font at one size, in whole pixels: `ascent` above the baseline and `descent` below it
+/// (both positive), the `gap` between lines and the `line_height` that results (ascent plus descent plus gap).
+pub struct FontMetrics { ascent: Int, descent: Int, gap: Int, line_height: Int }
+
+fn check_size(size: Int) -> Result<Int, String> {
+  if size < 1 || size > limits.MAX_FONT_SIZE { return Err("font size {size} outside 1..={limits.MAX_FONT_SIZE}") }
+  return Ok(size)
+}
+
+/// The vertical metrics of `f` at `size` pixels per em, each rounded to a whole pixel. Fails for a size outside
+/// 1..=`limits.MAX_FONT_SIZE`.
+pub fn font_metrics(f: view font.Font, size: Int) -> Result<FontMetrics, String> {
+  let _ = check_size(size)?
+  let up = f.em()
+  let asc = geom.div_round(math.max(f.ascender(), 0) * size, up)
+  let desc = geom.div_round(math.max(0 - f.descender(), 0) * size, up)
+  let gap = geom.div_round(math.max(f.gap(), 0) * size, up)
+  return Ok(FontMetrics { ascent: asc, descent: desc, gap: gap, line_height: asc + desc + gap })
+}
+
+/// A laid-out text: glyph `i` of the font goes at `xs[i]` (24.8, from the anchor `x` of the call, alignment
+/// included) on line `lines[i]`; `line_widths[l]` is the width of line `l` and `width` the widest line (24.8);
+/// `line_count` counts lines, empty ones too; `height` is `line_count * line_height`. `ascent`, `descent` and
+/// `line_height` are whole pixels (see `FontMetrics`).
+pub struct Layout {
+  glyphs: List<Int>,
+  xs: List<Int>,
+  lines: List<Int>,
+  line_widths: List<Int>,
+  line_count: Int,
+  width: Int,
+  height: Int,
+  ascent: Int,
+  descent: Int,
+  line_height: Int,
+}
+
+/// The size of a text: `width` in 24.8 fixed point, `height` in pixels, and the number of lines.
+pub struct Measure { width: Int, height: Int, lines: Int }
+
+// ---------------------------------------------------------------------------------------------------------------
+// UTF-8, strict: no overlong forms, no surrogates, nothing above U+10FFFF, no stray or missing continuation bytes
+
+struct Decoded { cp: Int, len: Int }
+
+fn cont(s: view String, i: Int, lo: Int, hi: Int) -> Bool {
+  if i >= s.len() { return false }
+  let b = s.byte(i)
+  return b >= lo && b <= hi
+}
+
+fn decode_at(s: view String, i: Int) -> Result<Decoded, String> {
+  let b = s.byte(i)
+  if b < 128 { return Ok(Decoded { cp: b, len: 1 }) }
+  if b >= 194 && b <= 223 {
+    if !cont(s, i + 1, 128, 191) { return Err("invalid UTF-8 at byte {i}") }
+    return Ok(Decoded { cp: (b - 192) * 64 + (s.byte(i + 1) - 128), len: 2 })
+  }
+  if b >= 224 && b <= 239 {
+    let lo = if b == 224 { 160 } else { 128 }
+    let hi = if b == 237 { 159 } else { 191 }
+    if !cont(s, i + 1, lo, hi) || !cont(s, i + 2, 128, 191) { return Err("invalid UTF-8 at byte {i}") }
+    return Ok(Decoded { cp: ((b - 224) * 64 + (s.byte(i + 1) - 128)) * 64 + (s.byte(i + 2) - 128), len: 3 })
+  }
+  if b >= 240 && b <= 244 {
+    let lo = if b == 240 { 144 } else { 128 }
+    let hi = if b == 244 { 143 } else { 191 }
+    if !cont(s, i + 1, lo, hi) || !cont(s, i + 2, 128, 191) || !cont(s, i + 3, 128, 191) { return Err("invalid UTF-8 at byte {i}") }
+    return Ok(Decoded { cp: (((b - 240) * 64 + (s.byte(i + 1) - 128)) * 64 + (s.byte(i + 2) - 128)) * 64 + (s.byte(i + 3) - 128), len: 4 })
+  }
+  return Err("invalid UTF-8 at byte {i}")
+}
+
+/// Check that `s` is well-formed UTF-8: no overlong forms, no surrogates, nothing above U+10FFFF. Returns the
+/// number of code points, or an error that names the byte where the text goes wrong.
+pub fn count_code_points(s: view String) -> Result<Int, String> {
+  var i = 0
+  var n = 0
+  while i < s.len() {
+    let d = decode_at(s, i)?
+    i = i + d.len
+    n = n + 1
+  }
+  return Ok(n)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// layout
+
+// the pen movement of one glyph at `size`
+fn adv_px(f: view font.Font, g: Int, size: Int) -> Int { return glyph.scale_fixed(f.advance(g), size, f.em()) }
+
+fn kern_px(f: view font.Font, a: Int, b: Int, size: Int) -> Int { return glyph.scale_signed(f.kerning(a, b), size, f.em()) }
+
+/// Lay `s` out in `f` with `st`. Fails for a size outside 1..=`limits.MAX_FONT_SIZE`, for text of more than
+/// `limits.MAX_TEXT_BYTES` bytes or `limits.MAX_TEXT_LINES` lines, and for text that is not well-formed UTF-8
+/// (nothing is laid out then).
+pub fn layout(f: view font.Font, s: view String, st: view TextStyle) -> Result<Layout, String> {
+  let size = check_size(st.size)?
+  if s.len() > limits.MAX_TEXT_BYTES { return Err("text above {limits.MAX_TEXT_BYTES} bytes") }
+  let fm = font_metrics(f, size)?
+  let lh = if st.line_height > 0 { st.line_height } else { fm.line_height }
+  let box = st.max_width * 256
+  let space = f.glyph_index(32)
+  // the ellipsis: one glyph when the font has it, else three full stops, else nothing (the line is only cut)
+  let trunc = st.ellipsis && st.max_width > 0
+  var ell = List<Int>.new()
+  if trunc {
+    if f.has_glyph(8230) {
+      ell.push(f.glyph_index(8230))
+    } else if f.has_glyph(46) {
+      for _ in 0..3 { ell.push(f.glyph_index(46)) }
+    }
+  }
+  var out = Layout {
+    glyphs: List<Int>.new(),
+    xs: List<Int>.new(),
+    lines: List<Int>.new(),
+    line_widths: List<Int>.new(),
+    line_count: 0,
+    width: 0,
+    height: 0,
+    ascent: fm.ascent,
+    descent: fm.descent,
+    line_height: lh,
+  }
+  // the glyphs of the line being built: glyph, code point, pen before it and pen after it
+  var lg = List<Int>.new()
+  var lc = List<Int>.new()
+  var lx = List<Int>.new()
+  var le = List<Int>.new()
+  var pen = 0
+  var i = 0
+  var after_tab = false
+  while i <= s.len() {
+    var cp = 0 - 1
+    var step = 0
+    if i < s.len() {
+      let d = decode_at(s, i)?
+      cp = d.cp
+      step = d.len
+    }
+    let is_break = cp == 10 || cp == 13
+    if i == s.len() || is_break {
+      if out.line_count >= limits.MAX_TEXT_LINES { return Err("text has more than {limits.MAX_TEXT_LINES} lines") }
+      // shorten the line to the box when asked
+      var count = lg.len()
+      var width = pen
+      var tail_glyphs = List<Int>.new()
+      if trunc && width > box {
+        var k = count
+        var placed = false
+        while k >= 0 {
+          while k > 0 && lc.at(k - 1) == 32 { k = k - 1 }
+          let before = if k == 0 { 0 } else { le.at(k - 1) }
+          var w = before
+          if k > 0 && st.kerning && ell.len() > 0 { w = w + kern_px(f, lg.at(k - 1), ell.at(0), size) }
+          var ok_xs = List<Int>.new()
+          for e in 0..ell.len() {
+            if e > 0 && st.kerning { w = w + kern_px(f, ell.at(e - 1), ell.at(e), size) }
+            ok_xs.push(w)
+            w = w + adv_px(f, ell.at(e), size)
+          }
+          if w <= box {
+            count = k
+            width = w
+            tail_glyphs = move ok_xs
+            placed = true
+            break
+          }
+          if k == 0 { break }
+          k = k - 1
+        }
+        if !placed {
+          count = 0
+          width = 0
+          tail_glyphs = List<Int>.new()
+        }
+      }
+      var shift = 0
+      let room = if st.max_width > 0 { box } else { 0 }
+      match st.align {
+        Left => { shift = 0 }
+        Center => { shift = if st.max_width > 0 { math.div_floor(room - width, 2) } else { math.div_floor(0 - width, 2) } }
+        Right => { shift = if st.max_width > 0 { room - width } else { 0 - width } }
+      }
+      for k in 0..count {
+        out.glyphs.push(lg.at(k))
+        out.xs.push(lx.at(k) + shift)
+        out.lines.push(out.line_count)
+      }
+      for e in 0..tail_glyphs.len() {
+        out.glyphs.push(ell.at(e))
+        out.xs.push(tail_glyphs.at(e) + shift)
+        out.lines.push(out.line_count)
+      }
+      out.line_widths.push(width)
+      if width > out.width { out.width = width }
+      out.line_count = out.line_count + 1
+      lg = List<Int>.new()
+      lc = List<Int>.new()
+      lx = List<Int>.new()
+      le = List<Int>.new()
+      pen = 0
+      after_tab = false
+      if i == s.len() { break }
+      i = i + step
+      if cp == 13 && i < s.len() && s.byte(i) == 10 { i = i + 1 }
+      continue
+    }
+    i = i + step
+    if cp == 9 {
+      pen = pen + 4 * adv_px(f, space, size)
+      after_tab = true
+      continue
+    }
+    if cp < 32 || (cp >= 127 && cp < 160) { continue }
+    let g = f.glyph_index(cp)
+    if lg.len() > 0 && st.kerning && !after_tab { pen = pen + kern_px(f, lg.at(lg.len() - 1), g, size) }
+    after_tab = false
+    lg.push(g)
+    lc.push(cp)
+    lx.push(pen)
+    pen = pen + adv_px(f, g, size)
+    le.push(pen)
+  }
+  out.height = out.line_count * lh
+  return Ok(move out)
+}
+
+/// The size of `s` laid out in `f` with `st`: the width of the widest line (24.8 fixed point; a line is the sum of
+/// the advances and kerning of its glyphs, shortened to the box when an ellipsis is asked for), the height in pixels
+/// and the number of lines. Fails like `layout`.
+pub fn measure(f: view font.Font, s: view String, st: view TextStyle) -> Result<Measure, String> {
+  let l = layout(f, s, st)?
+  return Ok(Measure { width: l.width, height: l.height, lines: l.line_count })
+}

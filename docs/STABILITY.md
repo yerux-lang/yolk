@@ -16,7 +16,8 @@ Yolk is at 0.x: the API may change between minor versions, and each change is li
 - The names listed in `tools/internal`: public only because the library's modules need them.
 - The exact bytes of a PNG file the encoder writes (a better compressor changes them; the pixels never change).
 - The text of error messages.
-- Constants of `limits.yx` that are marked as reserved for a later phase.
+- The exact pixels of text: a change in how a glyph outline is scaled or positioned moves partly covered pixels (the
+  goldens change and the changelog says so).
 - The flattening tolerance and the exact pixels of curved edges: a better flattener or a change of the method for
   crossing contours may move partly covered pixels (the goldens change and the changelog says so).
 

@@ -2,6 +2,10 @@
 // and draw gradients, clips by path, images and shadows (phase 3).
 // Run with `yerux run src/main.yx`.
 import yolk.canvas
+import yolk.font
+import yolk.glyph
+import yolk.glyphcache
+import yolk.text
 import yolk.codec_png
 import yolk.color
 import yolk.geom
@@ -15,6 +19,8 @@ import yolk.surface
 import std.time
 
 fn ms(from: Int, to: Int) -> Int { return (to - from) / 1000000 }
+
+fn us(from: Int, to: Int) -> Int { return (to - from) / 1000 }
 
 fn scene(s: surface.Surface) -> surface.Surface {
   var c = canvas.canvas(move s)
@@ -185,8 +191,85 @@ fn phase3_bench() {
   print("  {blurred.width} {e.width()} {f.width()}")
 }
 
+// text: a paragraph, a title and ten thousand glyphs, with the glyph cache cold and hot
+fn phase4_bench() {
+  let f = font.load("../tests/fonts/sans-subset.ttf").unwrap()
+  let base = "The quick brown fox jumps over the lazy dog, and then packs my box with five dozen liquor jugs. "
+  var para = String.new()
+  var line = 0
+  while para.len() < 2000 {
+    para.push_str(base)
+    para.push_str("\n")
+    line = line + 1
+  }
+  let body = text.style(16)
+  var t = time.monotonic_ns()
+  let lay = text.layout(f, para, body).unwrap()
+  let layout_us = us(t, time.monotonic_ns())
+  var cold = glyphcache.glyph_cache(16777216).unwrap()
+  var c = canvas.canvas(surface.surface(900, 400).unwrap())
+  c.clear(color.white())
+  let black = paint.paint(color.black())
+  t = time.monotonic_ns()
+  let drawn_cold = c.draw_text(f, cold, para, 8, 20, body, black).unwrap()
+  let para_cold = us(t, time.monotonic_ns())
+  t = time.monotonic_ns()
+  let drawn_hot = c.draw_text(f, cold, para, 8, 20, body, black).unwrap()
+  let para_hot = us(t, time.monotonic_ns())
+  // the title
+  var title_cache = glyphcache.glyph_cache(16777216).unwrap()
+  var d = canvas.canvas(surface.surface(900, 200).unwrap())
+  d.clear(color.white())
+  t = time.monotonic_ns()
+  let _ = d.draw_text(f, title_cache, "Yolk renders text", 8, 120, text.style(96), black)
+  let title_cold = us(t, time.monotonic_ns())
+  t = time.monotonic_ns()
+  let _ = d.draw_text(f, title_cache, "Yolk renders text", 8, 120, text.style(96), black)
+  let title_hot = us(t, time.monotonic_ns())
+  // 10000 glyphs of a paragraph at 16 px, cache cold then hot
+  var long = String.new()
+  while long.len() < 10000 {
+    long.push_str(base)
+    long.push_str("\n")
+  }
+  var big = canvas.canvas(surface.surface(900, 4200).unwrap())
+  var cache2 = glyphcache.glyph_cache(16777216).unwrap()
+  t = time.monotonic_ns()
+  let n_cold = big.draw_text(f, cache2, long, 4, 16, body.with_line_height(17), black).unwrap()
+  let ten_cold = ms(t, time.monotonic_ns())
+  let misses = cache2.stats().misses
+  t = time.monotonic_ns()
+  let n_hot = big.draw_text(f, cache2, long, 4, 16, body.with_line_height(17), black).unwrap()
+  let ten_hot = ms(t, time.monotonic_ns())
+  // the miss path alone: 10000 distinct (glyph, size, quarter) masks rasterized, no cache
+  t = time.monotonic_ns()
+  var made = 0
+  for i in 0..10000 {
+    let g = f.glyph_index(33 + i % 94)
+    let m = glyph.rasterize(f, g, 10 + (i / 94) % 31, (i / 2914) % 4).unwrap()
+    made = made + m.width * m.height
+  }
+  let raster_all = ms(t, time.monotonic_ns())
+  // a cache far too small for what is asked: every call evicts
+  var small = glyphcache.glyph_cache(1052672).unwrap()
+  t = time.monotonic_ns()
+  for i in 0..10000 { let _ = small.get(f, f.glyph_index(33 + i % 94), 40 + (i / 94) % 70, i % 4).unwrap() }
+  let thrash = ms(t, time.monotonic_ns())
+  print("text, font subset of 213 glyphs, one thread")
+  print("  layout of {para.len()} characters ({lay.glyphs.len()} glyphs, {lay.line_count} lines)  {layout_us} us")
+  print("  paragraph 16 px, cache cold, {drawn_cold} glyphs drawn  {para_cold} us")
+  print("  paragraph 16 px, cache hot, {drawn_hot} glyphs drawn    {para_hot} us")
+  print("  title 96 px, cache cold   {title_cold} us")
+  print("  title 96 px, cache hot    {title_hot} us")
+  print("  10000 glyphs at 16 px, cache cold ({n_cold} drawn, {misses} misses)  {ten_cold} ms")
+  print("  10000 glyphs at 16 px, cache hot ({n_hot} drawn)                    {ten_hot} ms")
+  print("  10000 masks rasterized, sizes 10 to 40, no cache ({made} pixels)    {raster_all} ms")
+  print("  10000 requests on a 1 MiB cache, sizes 40 to 109, {small.stats().evictions} evictions  {thrash} ms")
+}
+
 fn main() {
   phase3_bench()
+  phase4_bench()
   paths_bench()
   var t = time.monotonic_ns()
   var s = surface.surface(1024, 768).unwrap()

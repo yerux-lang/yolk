@@ -1,0 +1,120 @@
+// glyph: from the outline of a glyph to pixels. The quadratic contours of a TrueType glyph become a `Path` in 24.8
+// fixed point (a run of off-curve points implies on-curve points halfway between them), which the scan converter of
+// phase 2 fills non-zero into an 8-bit coverage mask with exact area coverage: the same anti-aliasing as every
+// other shape, and no hinting. A glyph is rasterized at a whole pixel size with the pen at one of four horizontal
+// quarter-pixel positions; the baseline always sits on a pixel boundary.
+import edge
+import font
+import geom
+import limits
+import path
+import scan
+import std.math as math
+
+/// The coverage of one glyph at one size and one quarter-pixel position. `left` and `top` locate the first byte of
+/// `data` relative to the pen position on the baseline, in pixels with y down (so `top` is negative for a glyph
+/// that rises above the baseline); `data` holds `width * height` bytes, rows from the top, 255 for full coverage.
+pub struct GlyphMask { left: Int, top: Int, width: Int, height: Int, data: List<UInt8> }
+
+/// A mask with no pixels (what a space rasterizes to).
+pub fn empty_mask() -> GlyphMask { return GlyphMask { left: 0, top: 0, width: 0, height: 0, data: List<UInt8>.new() } }
+
+/// `units` font units at `size` pixels per em, as 24.8 fixed point rounded to nearest (halves away from zero).
+/// `upem` is the font's units per em. The values a font can hold keep this far below overflow.
+pub fn scale_fixed(units: Int, size: Int, upem: Int) -> Int {
+  return geom.div_round(units * size * 256, upem)
+}
+
+/// `scale_fixed` for values that may be negative (the same rounding, mirrored).
+pub fn scale_signed(units: Int, size: Int, upem: Int) -> Int {
+  if units < 0 { return 0 - scale_fixed(0 - units, size, upem) }
+  return scale_fixed(units, size, upem)
+}
+
+// a point of a contour already scaled to 24.8, y down
+struct Pt { x: Int, y: Int, on: Bool }
+
+fn mid(a: view Pt, b: view Pt) -> Pt {
+  return Pt { x: math.div_floor(a.x + b.x, 2), y: math.div_floor(a.y + b.y, 2), on: true }
+}
+
+/// The outline as a path at `size` pixels per em, in 24.8 fixed point with y down and the origin on the baseline,
+/// moved right by `dx` (24.8). Every contour is closed. Fails when the size is outside 1..=`limits.MAX_FONT_SIZE`.
+pub fn outline_path(o: view font.Outline, upem: Int, size: Int, dx: Int) -> Result<path.Path, String> {
+  if size < 1 || size > limits.MAX_FONT_SIZE { return Err("font size {size} outside 1..={limits.MAX_FONT_SIZE}") }
+  var b = path.builder()
+  var first = 0
+  for k in 0..o.ends.len() {
+    let last = o.ends.at(k)
+    if last >= o.xs.len() || last < first { return Err("outline contour {k} has a bad end") }
+    var pts = List<Pt>.new()
+    for i in first..last + 1 {
+      pts.push(Pt {
+        x: scale_signed(o.xs.at(i), size, upem) + dx,
+        y: 0 - scale_signed(o.ys.at(i), size, upem),
+        on: o.on.at(i),
+      })
+    }
+    first = last + 1
+    let n = pts.len()
+    if n < 2 { continue }
+    // a start that lies on the curve: a real on-curve point, or the midpoint between the last and first points
+    var begin = 0
+    var found = false
+    for i in 0..n {
+      if pts.at(i).on {
+        begin = i
+        found = true
+        break
+      }
+    }
+    var start = if found { Pt { x: pts.at(begin).x, y: pts.at(begin).y, on: true } } else { mid(pts.at(n - 1), pts.at(0)) }
+    b.move_to(start.x, start.y)
+    let count = if found { n - 1 } else { n }
+    var pending = false
+    var cx = 0
+    var cy = 0
+    for j in 0..count {
+      let idx = if found { (begin + 1 + j) % n } else { j }
+      let q = pts.at(idx)
+      if q.on {
+        if pending { b.quad_to(cx, cy, q.x, q.y) } else { b.line_to(q.x, q.y) }
+        pending = false
+      } else {
+        if pending {
+          let m = mid(Pt { x: cx, y: cy, on: false }, q)
+          b.quad_to(cx, cy, m.x, m.y)
+        }
+        cx = q.x
+        cy = q.y
+        pending = true
+      }
+    }
+    if pending { b.quad_to(cx, cy, start.x, start.y) }
+    b.close()
+  }
+  return b.finish()
+}
+
+/// Rasterize `glyph` of `f` at `size` pixels per em with the pen `sub` quarters of a pixel (0 to 3) to the right of
+/// a pixel boundary. A glyph with no contours gives an empty mask. Fails for a size outside 1..=`limits.MAX_FONT_SIZE`,
+/// a sub-pixel position outside 0..=3, a glyph the font cannot give (see `Font.outline`), or a mask of more than
+/// `limits.MAX_GLYPH_PIXELS` pixels, which is checked before any pixel is reserved.
+pub fn rasterize(f: view font.Font, glyph: Int, size: Int, sub: Int) -> Result<GlyphMask, String> {
+  if sub < 0 || sub > 3 { return Err("sub-pixel position {sub} outside 0..=3") }
+  if size < 1 || size > limits.MAX_FONT_SIZE { return Err("font size {size} outside 1..={limits.MAX_FONT_SIZE}") }
+  let o = f.outline(glyph)?
+  if o.xs.is_empty() { return Ok(empty_mask()) }
+  let shape = outline_path(o, f.em(), size, sub * 64)?
+  let area = shape.bounds()
+  if area.is_empty() { return Ok(empty_mask()) }
+  let w = area.right - area.left
+  let h = area.bottom - area.top
+  if w > limits.MAX_GLYPH_PIXELS || h > limits.MAX_GLYPH_PIXELS || w * h > limits.MAX_GLYPH_PIXELS {
+    return Err("glyph {glyph} would need a mask of more than {limits.MAX_GLYPH_PIXELS} pixels")
+  }
+  let flat = path.flatten(shape, path.DEFAULT_TOLERANCE)?
+  let edges = edge.from_flat(flat, area, 0, 0)?
+  let cover = scan.coverage_of(edges, area, path.FillRule.NonZero)
+  return Ok(GlyphMask { left: area.left, top: area.top, width: w, height: h, data: move cover })
+}

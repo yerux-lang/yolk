@@ -82,12 +82,42 @@ What the numbers say:
   pixel and channel) and independent of the radius. A shadow of a typical control (a few thousand pixels with
   margins) takes a millisecond or two.
 
+## Phase 4: text
+
+Same machine and build; two runs agreed to within 1 ms. The program is the same `bench/src/main.yx` (the block that starts with `text,`; it reads the test font
+`tests/fonts/sans-subset.ttf`, so run it from the `bench` directory). The paragraph is about 2,000 characters in 22 lines of
+about 90, drawn at 16 pixels on an 900 by 400 surface; the title is 17 characters at 96 pixels. "Cold" is a new glyph
+cache, "hot" the same call again on the same cache. Times are microseconds or milliseconds of one call.
+
+| Step | Time |
+|---|---|
+| lay out the paragraph (2,037 characters, 2,016 glyphs, 22 lines), no drawing | 0.5 ms |
+| draw the paragraph at 16 px, cache cold (1,617 glyphs reach the surface) | 11.4 ms |
+| draw it again, cache hot | 10.4 ms |
+| draw the title at 96 px, cache cold | 1.4 ms |
+| draw it again, cache hot | 0.64 ms |
+| 10,000 glyphs of a paragraph at 16 px on a tall surface, cache cold (61 distinct glyphs rasterized) | 52 ms |
+| the same 10,000 glyphs, cache hot (8,008 reach the surface) | 51 ms |
+| rasterize 10,000 distinct masks (every glyph at sizes 10 to 40 and all four quarters), no cache, 2.1 Mpixels of mask | 163 ms (16 microseconds each) |
+| 10,000 `get` calls on the smallest cache (1 MiB) for sizes 40 to 109, 9,377 evictions | 395 ms (40 microseconds each, all misses) |
+
+What the numbers say:
+
+- A screen of body text (a paragraph of 2,000 characters) redraws in about ten milliseconds, a tenth of the budget of
+  a frame, with or without the cache warm: at 16 pixels the cost is the blending of about 6 microseconds per glyph
+  (a few dozen runs of a few pixels each), not the rasterization. The cache matters for large glyphs: the title takes
+  half the time once its masks exist, and the miss path costs 16 microseconds per small glyph and 40 for a large one.
+- The ten thousand glyphs drawn with a hot cache cost the same as with a cold one because a paragraph at one size only
+  has 61 distinct glyph and quarter pairs: the cold cost is 61 rasterizations, under a millisecond. The row for
+  rasterization with no cache and the row for the smallest cache are the worst cases: every glyph a miss.
+- Layout (decoding, advances, kerning by binary search over the pairs) costs 0.25 microseconds per character.
+
 ## Against the budget of the plan
 
 | Budget | Measured | Verdict |
 |---|---|---|
 | fill of 1 Mpx opaque under 0.5 s | about 5 ms per Mpx | met by two orders of magnitude |
-| a typical interface frame (800 by 600) under 100 ms | one full-surface translucent fill costs 19 ms per 0.79 Mpx; 1,000 small paths cost 22 ms; a full-screen gradient 42 ms; an image drawn over the whole surface 34 to 75 ms | met for rectangles, paths, gradients and images; text (phase 4) is the loop left to measure |
+| a typical interface frame (800 by 600) under 100 ms | one full-surface translucent fill costs 19 ms per 0.79 Mpx; 1,000 small paths cost 22 ms; a full-screen gradient 42 ms; an image drawn over the whole surface 34 to 75 ms | met for rectangles, paths, gradients, images and text (a 2,000-character paragraph costs about 10 ms) |
 
 PNG encoding is the slowest step: about 210 ms for a 0.8 Mpx image that compresses well, 630 ms for noise. It happens
 when a picture is saved, not when it is drawn, so it is not on the repaint path. Decoding takes under 100 ms for the
@@ -105,4 +135,4 @@ same images, which matters for loading assets.
 
 The plan of the design document, kept here so it is not lost: cap the default surface size lower than the library
 limit; repaint only the dirty region (Yonder already computes one); keep a coverage accumulator per row in place of
-per-pixel edges; render glyphs once into masks and cache them. None of these was needed for phases 1 to 3.
+per-pixel edges; render glyphs once into masks and cache them (phase 4 does the last one). None of the others was needed.
