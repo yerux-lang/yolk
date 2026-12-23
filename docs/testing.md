@@ -29,6 +29,10 @@
 | `tests/hostile4.yx` | a negative test for every cap of phase 4 and one font for each defect in `tests/fonts/bad_*.ttf`; every truncation of two fonts; absurd positions and sizes |
 | `tests/textscenes.yx` | the 27 scenes of the text goldens (`tests/golden/t4_*.png`, listed in `tests/golden.yx`) |
 | `tests/fuzz4.yx` | deterministic fuzzing of phase 4: mutated fonts (flipped bytes, runs, truncations, extreme 16-bit fields, copied blocks) and random text |
+| `tests/jpeg.yx` | the 21 fixtures of `tests/fixtures/*.jpg` against the pixels of another decoder (`*.rgb`) at tolerance 0, `info`, gray and color, determinism, the facade (`from_jpeg`, `from_image`, `load_jpeg`), a decoded image drawn at scale one (an exact copy) and scaled |
+| `tests/hostile5.yx` | JPEG: every dimension cap, a small file claiming a large image, every header field out of range, unsupported processes, broken quantization and Huffman tables, broken scan headers and progressive bands, restart markers, the scan cap, every truncation of five baseline and two progressive files |
+| `tests/fuzz5.yx` | deterministic fuzzing of the JPEG reader: flipped bytes, runs, extreme fields, copied blocks, truncation, and every byte of a progressive scan changed in turn |
+| `tests/jpegkit.yx` | helpers that find and patch the segments of a JPEG file |
 | `tests/fuzz.yx` | deterministic fuzzing with a fixed seed: drawing calls, PNG and zlib mutations, random paths, random gradients, clips by path, images and shadows with absurd coordinates, random blurs |
 
 ## Golden images
@@ -56,6 +60,15 @@ YOLK_UPDATE_GOLDENS=1 yerux test tests/golden.yx
 blocks, all five row filters, 1, 2, 4, 8 and 16 bit samples, palettes with transparency, a color key, an ancillary
 chunk, a stored block, an interlaced file (refused) and a decompression bomb (48 MiB of zeros in 48 KB, refused at the
 size the header promises). Regenerate with `python3 tools/make_fixtures.py tests/fixtures`.
+
+## JPEG fixtures
+
+`tests/fixtures/*.jpg` come from `tools/make_jpeg_fixtures.py` (PyQt5 for Qt's JPEG writer, PyGObject with GdkPixbuf for
+the other decoder, both needed only to regenerate): `qt_*` are written by Qt (baseline, progressive with successive
+approximation, gray, qualities 15 to 100), `py_*` by a baseline encoder in the script (sampling 4:4:4, 4:2:2, 4:4:0,
+4:1:1, 4:2:0, odd sizes, restart intervals, one scan per component, 16-bit tables, RGB with and without a JFIF
+marker). `*.rgb` is the expected `width * height * 3` bytes. The test compares at tolerance 0, which the decoder meets;
+upsampling by replication would not. `bench/data` holds the two larger files of the benchmark.
 
 ## Fuzzing
 

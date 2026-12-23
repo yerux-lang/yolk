@@ -15,6 +15,7 @@
 // The modules (`import yolk.surface`, `yolk.canvas`, ...) hold the full API; this file re-exports the common names.
 import blend
 import canvas
+import codec_jpeg
 import codec_png
 import color
 import diff
@@ -35,10 +36,13 @@ import span
 import stroke
 import surface
 import text
+import std.fs
 
 /// The version of the library.
 pub fn version() -> String { return String.from("0.1.0") }
 
+/// The size, components and kind of a JPEG file; see `codec_jpeg.info`.
+pub type JpegInfo = codec_jpeg.JpegInfo
 /// A premultiplied RGBA8 pixel buffer.
 pub type Surface = surface.Surface
 /// A drawing context over one surface.
@@ -123,6 +127,27 @@ pub fn save_png(path: view String, s: view Surface) -> Result<Int, String> { ret
 
 /// Read and decode the PNG at `path`.
 pub fn load_png(path: view String) -> Result<Surface, String> { return codec_png.load(path) }
+
+/// Decode a JPEG file (baseline, extended sequential or progressive); see `codec_jpeg.decode`.
+pub fn from_jpeg(bytes: view [UInt8]) -> Result<Surface, String> { return codec_jpeg.decode(bytes) }
+
+/// Read and decode the JPEG at `path`; see `codec_jpeg.load`.
+pub fn load_jpeg(path: view String) -> Result<Surface, String> { return codec_jpeg.load(path) }
+
+/// The header of a JPEG, without decoding it; see `codec_jpeg.info`.
+pub fn jpeg_info(bytes: view [UInt8]) -> Result<JpegInfo, String> { return codec_jpeg.info(bytes) }
+
+/// Decode a PNG or a JPEG, chosen by its first bytes.
+pub fn from_image(bytes: view [UInt8]) -> Result<Surface, String> {
+  if bytes.len() >= 2 && bytes[0].to_int() == 255 && bytes[1].to_int() == 216 { return codec_jpeg.decode(bytes) }
+  return codec_png.decode(bytes)
+}
+
+/// Read a PNG or a JPEG file and decode it, chosen by its first bytes.
+pub fn load_image(path: view String) -> Result<Surface, String> {
+  let bytes = fs.read_bytes(path).map_err(|e| e.show())?
+  return from_image(bytes)
+}
 
 /// Compare two surfaces channel by channel; see `diff.diff`.
 pub fn diff(a: view Surface, b: view Surface, tolerance: Int) -> DiffReport { return diff.diff(a, b, tolerance) }

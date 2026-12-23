@@ -122,9 +122,52 @@ window. This page records the decisions that shape the code.
   per pass; the radius is capped at 128 and the buffer at 4,194,304 pixels, margins of `3 * radius` included. The
   shadow is the coverage of the shape (the same scan as a clip), blurred, tinted and blended source-over under the
   clip rectangle and masks.
-- **Deferred to phase 3b.** The baseline JPEG decoder (Huffman tables, inverse DCT, color conversion, the caps on
-  dimensions and memory) and the extra blend modes. No Python imaging library is installed here to make test files, so
-  the decoder needs its own fixtures and a second reader to compare with, which does not fit in this round.
+- **Deferred to phase 3b.** The JPEG decoder and the extra blend modes; see the decisions of phase 3b below.
+
+## Decisions of phase 3b (JPEG)
+
+- **What is read.** Huffman JPEG with 8-bit samples: baseline and extended sequential (SOF0, SOF1) and progressive
+  (SOF2), with one or three components. Everything else (arithmetic coding, lossless, hierarchical, 12-bit, four
+  components, DNL) is named in the error. Progressive was included because it is the same machinery plus the
+  coefficient store, and because a second encoder (Qt's writer) produces progressive files with successive
+  approximation, so the refinement scans are tested against real data and not only against a reading of the standard.
+- **Decode pipeline.** Header segments are parsed and validated when they are read (lengths, ranges, over-subscribed
+  Huffman codes, tables named by a scan must exist). A sequential scan decodes a block, dequantizes it and runs the
+  inverse DCT straight into a plane of bytes padded to whole MCUs; a progressive scan accumulates 16-bit coefficients
+  per block, and the planes are made at the end. Output is one pass per row: the three planes are brought to the size
+  of the image and converted from YCbCr with the JFIF equations in 16-bit fixed point (or copied as RGB).
+- **Bit reader.** The data is read most significant bit first into an `Int` accumulator of up to 56 bits, with `FF 00`
+  unstuffed. A marker stops it; from there it supplies zero bits and counts them, and a block that consumed any of
+  them is a "truncated JPEG" error. No byte is ever read past the segment, and a run of fill bytes is skipped. Codes up
+  to 9 bits are found with one table lookup, longer ones by the canonical maximum-code comparison.
+- **Inverse DCT.** The integer algorithm with 13-bit constants and two extra bits between the two passes, with the
+  usual shortcut for columns and rows whose AC terms are zero (which gives the same bytes as the full computation).
+  Division by a power of two of a possibly negative number is made on a number shifted into the positive range, so it
+  is a floor without shift operators. Dequantized coefficients are clamped to 18 bits, so no sum of the transform can
+  overflow for any input.
+- **Upsampling.** A component at half width, half height or both is brought to full size with the triangle filter that
+  decoders of this format conventionally use (nearer sample three times, farther once, fixed rounding, edges
+  repeated), and any other ratio by replication. With this the output equals, byte for byte, the output of another
+  decoder on all the test files; simple replication differed by up to 30 levels at color edges.
+- **Color.** Three components are YCbCr unless an Adobe marker says transform 0 and no JFIF marker is present, or the
+  components are named R, G, B. The alpha of the surface is 255. Gray files give equal channels. No color profile or
+  EXIF orientation is applied; Yolk's surfaces are sRGB.
+- **Caps and the order of the checks.** The header is checked first (sides, pixel count, components, sampling
+  factors); then the size of a surface; then the size of the file against the blocks the header claims (every block
+  costs the entropy coder at least a bit, two in a sequential scan), which turns a 60-byte file claiming 8192 by 4096
+  pixels into an error before 100 MB of planes exist; then the byte size of the planes or the coefficients. Scans are
+  capped at 256 so that a hostile file cannot repeat a scan of a large image without limit.
+- **Strict about the data, lenient about the framing.** Junk between segments and bytes after the end marker are
+  skipped (files in the wild have them); inside a scan nothing is forgiven: a missing, extra or misnumbered restart
+  marker, an invalid code, a coefficient index past 63, a refinement symbol that does not exist or data that ends early
+  is an error. A progressive file cut cleanly between scans decodes what is there; a cut inside a scan does not.
+- **Test files.** There is no imaging library on the development machine, but Qt's JPEG writer and a pixbuf loader are,
+  so the fixtures are written by Qt (baseline, progressive with refinement, gray, three qualities) and by a small
+  baseline encoder in `tools/make_jpeg_fixtures.py` for what Qt cannot write (4:4:4, 4:2:2, 4:4:0, 4:1:1, odd sizes,
+  restart intervals, one scan per component, 16-bit tables, RGB). The expected pixels come from the other decoder and
+  are committed next to the files, so the tests need neither library.
+- **Not done.** Decoding at a reduced size (scale 1/2, 1/4, 1/8), progressive display of partial data, CMYK and YCCK,
+  arithmetic coding, JPEG writing.
 
 ## Decisions of phase 4 (fonts and text)
 
@@ -203,15 +246,15 @@ window. This page records the decisions that shape the code.
 | 1 | `limits`, `color`, `geom`, `surface`, `blend`, minimal `canvas` with rectangles and lines, PNG codec, `diff`, benchmark, goldens | done in 0.1.0 |
 | 2 | `path`, curve flattening, edge list, scan conversion with exact area coverage, non-zero and even-odd, stroking, rounded rectangles, ovals | done in the working tree (unreleased) |
 | 3 | `paint` shaders and gradients, clip by path and mask, `image` with nearest and bilinear sampling, shadow by blur | done in the working tree (unreleased); more blend modes and JPEG decode move to 3b |
-| 3b | baseline JPEG decoder with strict caps, the blend modes Yonder asks for | planned |
+| 3b | JPEG decoder (baseline and progressive) with strict caps; the blend modes Yonder asks for are still to come, none so far | JPEG done in the working tree (unreleased) |
 | 4 | TrueType reader, glyph outlines, glyph cache with a byte budget, basic shaping, text measurement | done in the working tree (unreleased) |
 | 5 | Yonder integration: display list to surface, repaint of a dirty region, a GTK window | planned |
 
 ## Planned modules
 
-`codec_jpeg` joins the modules that exist today (`path`, `edge`, `scan` and `stroke` arrived in phase 2; `gradient`,
+`codec_jpeg` (phase 3b) joins the modules that exist today (`path`, `edge`, `scan` and `stroke` arrived in phase 2; `gradient`,
 `mask`, `span`, `image` and `shadow` in phase 3, where the clip lives in `canvas` and `mask`; `font`, `glyph`,
-`glyphcache` and `text` in phase 4). Its caps already have constants in `limits.yx`.
+`glyphcache` and `text` in phase 4). The caps of the JPEG reader are in `limits.yx` too.
 
 ## Risks
 

@@ -1,0 +1,1163 @@
+// codec_jpeg: JPEG reading. Baseline and extended sequential Huffman JPEG (SOF0, SOF1) and progressive Huffman
+// JPEG (SOF2) with 8-bit samples, one or three components, any sampling factors from 1 to 4, restart intervals,
+// 8- and 16-bit quantization tables and the Adobe color transform flag. The decoder is strict: every segment is
+// length checked, every table is validated when it is read, every scan is checked against the frame, a scan that
+// runs out of data (or reads past a marker) is an error, and every size is capped before memory is reserved.
+// The inverse DCT is the integer "slow" algorithm with 13-bit constants, so the same bytes always give the same
+// pixels. Chroma is upsampled by replication (nearest sample). Not read: arithmetic coding, lossless and
+// hierarchical processes, 12-bit samples, CMYK and YCCK, EXIF orientation, embedded color profiles.
+import limits
+import surface
+import std.fs
+
+/// The header of a JPEG file, as `info` reads it.
+pub struct JpegInfo { width: Int, height: Int, components: Int, precision: Int, progressive: Bool }
+
+// ---------------------------------------------------------------------------------------------------------------
+// tables and constants
+
+// one added to a value before a floor division by a power of two, so the division sees a positive number
+const BIAS: Int = 1099511627776
+
+fn zigzag() -> [Int; 64] {
+  return [
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5,
+    12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
+    35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51,
+    58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
+  ]
+}
+
+fn zigzag_list() -> List<Int> {
+  var out = List<Int>.new()
+  for v in zigzag() { out.push(v) }
+  return out
+}
+
+fn pow_table() -> List<Int> {
+  var p = List<Int>.new()
+  var v = 1
+  for _ in 0..62 {
+    p.push(v)
+    v = v * 2
+  }
+  return p
+}
+
+fn be16(b: view [UInt8], at: Int) -> Int { return b[at].to_int() * 256 + b[at + 1].to_int() }
+
+fn clamp_int(v: Int, lo: Int, hi: Int) -> Int {
+  if v < lo { return lo }
+  if v > hi { return hi }
+  return v
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// bit reader: the entropy-coded data most significant bit first, with 0xFF 0x00 unstuffed and a marker stopping it
+
+struct Bits { pos: Int, end: Int, acc: Int, n: Int, fake: Int, marker: Int, pow: List<Int> }
+
+fn new_bits(pos: Int, end: Int) -> Bits {
+  return Bits { pos: pos, end: end, acc: 0, n: 0, fake: 0, marker: 0, pow: pow_table() }
+}
+
+// top the buffer up to more than 48 bits. Past the end of the data or at a marker it adds zero bits and counts them
+// in `fake`; a scan that consumes any of them is truncated.
+fn fill(b: mut Bits, data: view [UInt8]) {
+  while b.n <= 48 {
+    var byte = 0
+    var real = false
+    if b.marker == 0 && b.pos < b.end {
+      let c = data[b.pos].to_int()
+      if c == 255 {
+        var p = b.pos + 1
+        while p < b.end && data[p].to_int() == 255 { p = p + 1 }
+        if p >= b.end {
+          b.pos = b.end
+        } else if data[p].to_int() == 0 {
+          byte = 255
+          real = true
+          b.pos = p + 1
+        } else {
+          b.marker = data[p].to_int()
+          b.pos = p - 1
+        }
+      } else {
+        byte = c
+        real = true
+        b.pos = b.pos + 1
+      }
+    }
+    b.acc = b.acc * 256 + byte
+    b.n = b.n + 8
+    if !real { b.fake = b.fake + 8 }
+  }
+}
+
+// the next `k` bits (0 to 16) as a number
+fn get_bits(b: mut Bits, data: view [UInt8], k: Int) -> Int {
+  if b.n < 32 { fill(b, data) }
+  let p = b.pow.at(b.n - k)
+  let v = b.acc / p
+  b.acc = b.acc % p
+  b.n = b.n - k
+  return v
+}
+
+// a value of `s` bits and its sign: the JPEG "receive and extend"
+fn receive_extend(b: mut Bits, data: view [UInt8], s: Int) -> Int {
+  if s == 0 { return 0 }
+  let v = get_bits(b, data, s)
+  if v < b.pow.at(s - 1) { return v - b.pow.at(s) + 1 }
+  return v
+}
+
+fn truncated(b: view Bits) -> Bool { return b.n < b.fake }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Huffman tables
+
+// a table of the codes of one DHT entry: `fast` maps the first 9 bits to `symbol * 16 + length` (0: longer code),
+// `maxcode` and `valoff` decode the longer codes canonically
+struct Huff { fast: List<Int>, maxcode: List<Int>, valoff: List<Int>, vals: List<Int>, ok: Bool }
+
+fn empty_huff() -> Huff {
+  return Huff { fast: List<Int>.new(), maxcode: List<Int>.new(), valoff: List<Int>.new(), vals: List<Int>.new(), ok: false }
+}
+
+fn build_huff(counts: view List<Int>, vals: view List<Int>) -> Result<Huff, String> {
+  var fast = List<Int>.new()
+  for _ in 0..512 { fast.push(0) }
+  var maxcode = List<Int>.new()
+  var valoff = List<Int>.new()
+  maxcode.push(-1)
+  valoff.push(0)
+  var code = 0
+  var k = 0
+  var limit = 1
+  for l in 1..17 {
+    limit = limit * 2
+    let n = counts.at(l - 1)
+    valoff.push(k - code)
+    for i in 0..n {
+      if code >= limit { return Err(String.from("over-subscribed Huffman code")) }
+      if l <= 9 {
+        let first = code * pow2(9 - l)
+        let span = pow2(9 - l)
+        for j in 0..span { fast.set(first + j, vals.at(k + i) * 16 + l) }
+      }
+      code = code + 1
+    }
+    if code > limit { return Err(String.from("over-subscribed Huffman code")) }
+    maxcode.push(if n > 0 { code - 1 } else { -1 })
+    k = k + n
+    code = code * 2
+  }
+  var v = List<Int>.new()
+  for i in 0..vals.len() { v.push(vals.at(i)) }
+  return Ok(Huff { fast: move fast, maxcode: move maxcode, valoff: move valoff, vals: move v, ok: true })
+}
+
+fn pow2(n: Int) -> Int {
+  var v = 1
+  for _ in 0..n { v = v * 2 }
+  return v
+}
+
+fn sym(b: mut Bits, data: view [UInt8], h: view Huff) -> Result<Int, String> {
+  if b.n < 32 { fill(b, data) }
+  let top9 = b.acc / b.pow.at(b.n - 9)
+  let e = h.fast.at(top9)
+  if e != 0 {
+    let l = e % 16
+    b.acc = b.acc % b.pow.at(b.n - l)
+    b.n = b.n - l
+    return Ok(e / 16)
+  }
+  let top16 = b.acc / b.pow.at(b.n - 16)
+  for l in 10..17 {
+    let v = top16 / b.pow.at(16 - l)
+    if h.maxcode.at(l) >= 0 && v <= h.maxcode.at(l) {
+      let idx = h.valoff.at(l) + v
+      if idx < 0 || idx >= h.vals.len() { return Err(String.from("invalid Huffman code")) }
+      b.acc = b.acc % b.pow.at(b.n - l)
+      b.n = b.n - l
+      return Ok(h.vals.at(idx))
+    }
+  }
+  return Err(String.from("invalid Huffman code in the scan"))
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// inverse DCT
+
+// one 8 by 8 block of dequantized coefficients (natural order) to samples at `off` of a plane of row length `stride`.
+// The integer "slow" algorithm: 13-bit constants, 2 extra bits between the passes, rounded.
+fn idct(blk: view List<Int>, ws: mut List<Int>, plane: mut List<UInt8>, off: Int, stride: Int) {
+  for c in 0..8 {
+    let i1 = blk.at(c + 8)
+    let i2 = blk.at(c + 16)
+    let i3 = blk.at(c + 24)
+    let i4 = blk.at(c + 32)
+    let i5 = blk.at(c + 40)
+    let i6 = blk.at(c + 48)
+    let i7 = blk.at(c + 56)
+    if i1 == 0 && i2 == 0 && i3 == 0 && i4 == 0 && i5 == 0 && i6 == 0 && i7 == 0 {
+      let dc = blk.at(c) * 4
+      for r in 0..8 { ws.set(c + r * 8, dc) }
+    } else {
+      let z1 = (i2 + i6) * 4433
+      let t2 = z1 - i6 * 15137
+      let t3 = z1 + i2 * 6270
+      let t0 = (blk.at(c) + i4) * 8192
+      let t1 = (blk.at(c) - i4) * 8192
+      let t10 = t0 + t3
+      let t13 = t0 - t3
+      let t11 = t1 + t2
+      let t12 = t1 - t2
+      var o0 = i7
+      var o1 = i5
+      var o2 = i3
+      var o3 = i1
+      var y1 = o0 + o3
+      var y2 = o1 + o2
+      var y3 = o0 + o2
+      var y4 = o1 + o3
+      let y5 = (y3 + y4) * 9633
+      o0 = o0 * 2446
+      o1 = o1 * 16819
+      o2 = o2 * 25172
+      o3 = o3 * 12299
+      y1 = y1 * (-7373)
+      y2 = y2 * (-20995)
+      y3 = y3 * (-16069) + y5
+      y4 = y4 * (-3196) + y5
+      o0 = o0 + y1 + y3
+      o1 = o1 + y2 + y4
+      o2 = o2 + y2 + y3
+      o3 = o3 + y1 + y4
+      ws.set(c, (t10 + o3 + 1024 + BIAS) / 2048 - 536870912)
+      ws.set(c + 56, (t10 - o3 + 1024 + BIAS) / 2048 - 536870912)
+      ws.set(c + 8, (t11 + o2 + 1024 + BIAS) / 2048 - 536870912)
+      ws.set(c + 48, (t11 - o2 + 1024 + BIAS) / 2048 - 536870912)
+      ws.set(c + 16, (t12 + o1 + 1024 + BIAS) / 2048 - 536870912)
+      ws.set(c + 40, (t12 - o1 + 1024 + BIAS) / 2048 - 536870912)
+      ws.set(c + 24, (t13 + o0 + 1024 + BIAS) / 2048 - 536870912)
+      ws.set(c + 32, (t13 - o0 + 1024 + BIAS) / 2048 - 536870912)
+    }
+  }
+  for r in 0..8 {
+    let w = r * 8
+    let o = off + r * stride
+    let i1 = ws.at(w + 1)
+    let i2 = ws.at(w + 2)
+    let i3 = ws.at(w + 3)
+    let i4 = ws.at(w + 4)
+    let i5 = ws.at(w + 5)
+    let i6 = ws.at(w + 6)
+    let i7 = ws.at(w + 7)
+    if i1 == 0 && i2 == 0 && i3 == 0 && i4 == 0 && i5 == 0 && i6 == 0 && i7 == 0 {
+      let v = clamp_int((ws.at(w) + 16 + BIAS) / 32 - 34359738368 + 128, 0, 255).to_uint8()
+      for x in 0..8 { plane.set(o + x, v) }
+    } else {
+      let z1 = (i2 + i6) * 4433
+      let t2 = z1 - i6 * 15137
+      let t3 = z1 + i2 * 6270
+      let t0 = (ws.at(w) + i4) * 8192
+      let t1 = (ws.at(w) - i4) * 8192
+      let t10 = t0 + t3
+      let t13 = t0 - t3
+      let t11 = t1 + t2
+      let t12 = t1 - t2
+      var o0 = i7
+      var o1 = i5
+      var o2 = i3
+      var o3 = i1
+      var y1 = o0 + o3
+      var y2 = o1 + o2
+      var y3 = o0 + o2
+      var y4 = o1 + o3
+      let y5 = (y3 + y4) * 9633
+      o0 = o0 * 2446
+      o1 = o1 * 16819
+      o2 = o2 * 25172
+      o3 = o3 * 12299
+      y1 = y1 * (-7373)
+      y2 = y2 * (-20995)
+      y3 = y3 * (-16069) + y5
+      y4 = y4 * (-3196) + y5
+      o0 = o0 + y1 + y3
+      o1 = o1 + y2 + y4
+      o2 = o2 + y2 + y3
+      o3 = o3 + y1 + y4
+      plane.set(o, clamp_int((t10 + o3 + 131072 + BIAS) / 262144 - 4194304 + 128, 0, 255).to_uint8())
+      plane.set(o + 7, clamp_int((t10 - o3 + 131072 + BIAS) / 262144 - 4194304 + 128, 0, 255).to_uint8())
+      plane.set(o + 1, clamp_int((t11 + o2 + 131072 + BIAS) / 262144 - 4194304 + 128, 0, 255).to_uint8())
+      plane.set(o + 6, clamp_int((t11 - o2 + 131072 + BIAS) / 262144 - 4194304 + 128, 0, 255).to_uint8())
+      plane.set(o + 2, clamp_int((t12 + o1 + 131072 + BIAS) / 262144 - 4194304 + 128, 0, 255).to_uint8())
+      plane.set(o + 5, clamp_int((t12 - o1 + 131072 + BIAS) / 262144 - 4194304 + 128, 0, 255).to_uint8())
+      plane.set(o + 3, clamp_int((t13 + o0 + 131072 + BIAS) / 262144 - 4194304 + 128, 0, 255).to_uint8())
+      plane.set(o + 4, clamp_int((t13 - o0 + 131072 + BIAS) / 262144 - 4194304 + 128, 0, 255).to_uint8())
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// frame, scan and decoder state
+
+struct Comp {
+  id: Int,
+  h: Int,
+  v: Int,
+  tq: Int,
+  // blocks across and down the padded plane (a whole number of MCUs) and of the component itself
+  bw: Int,
+  bh: Int,
+  rbw: Int,
+  rbh: Int,
+}
+
+struct Frame {
+  width: Int,
+  height: Int,
+  progressive: Bool,
+  hmax: Int,
+  vmax: Int,
+  mcux: Int,
+  mcuy: Int,
+  comp: List<Comp>,
+}
+
+fn no_frame() -> Frame {
+  return Frame { width: 0, height: 0, progressive: false, hmax: 1, vmax: 1, mcux: 0, mcuy: 0, comp: List<Comp>.new() }
+}
+
+struct Scan { idx: List<Int>, td: List<Int>, ta: List<Int>, ss: Int, se: Int, ah: Int, al: Int }
+
+// what changes while a scan is decoded: the DC predictors, the run of empty blocks, the components seen so far
+struct St { pred: List<Int>, eobrun: Int, seen: List<Bool> }
+
+fn ceil_div(a: Int, b: Int) -> Int { return (a + b - 1) / b }
+
+fn to16(v: Int) -> Int16 { return clamp_int(v, -32768, 32767).to_int16() }
+
+// ---------------------------------------------------------------------------------------------------------------
+// block decoding
+
+// a sequential block: decoded, dequantized (natural order) into `blk`
+fn block_seq(
+  b: mut Bits,
+  data: view [UInt8],
+  dc: view Huff,
+  ac: view Huff,
+  quant: view List<Int>,
+  zz: view List<Int>,
+  st: mut St,
+  ci: Int,
+  blk: mut List<Int>,
+) -> Result<Int, String> {
+  for i in 0..64 { blk.set(i, 0) }
+  let s = sym(b, data, dc)?
+  if s > 15 { return Err(String.from("DC magnitude category above 15")) }
+  let diff = receive_extend(b, data, s)
+  let p = clamp_int(st.pred.at(ci) + diff, -32768, 32767)
+  st.pred.set(ci, p)
+  blk.set(0, clamp_int(p * quant.at(0), -131072, 131071))
+  var k = 1
+  while k < 64 {
+    let rs = sym(b, data, ac)?
+    let r = rs / 16
+    let sz = rs % 16
+    if sz == 0 {
+      if r == 15 {
+        k = k + 16
+      } else {
+        k = 64
+      }
+    } else {
+      k = k + r
+      if k > 63 { return Err(String.from("coefficient index past the end of a block")) }
+      let v = receive_extend(b, data, sz)
+      let pos = zz.at(k)
+      blk.set(pos, clamp_int(v * quant.at(pos), -131072, 131071))
+      k = k + 1
+    }
+  }
+  if truncated(b) { return Err(String.from("truncated JPEG: scan data ends early")) }
+  return Ok(0)
+}
+
+fn block_dc_first(b: mut Bits, data: view [UInt8], dc: view Huff, st: mut St, ci: Int, coef: mut List<Int16>, off: Int, al: Int) -> Result<Int, String> {
+  let s = sym(b, data, dc)?
+  if s > 15 { return Err(String.from("DC magnitude category above 15")) }
+  let diff = receive_extend(b, data, s)
+  let p = clamp_int(st.pred.at(ci) + diff, -32768, 32767)
+  st.pred.set(ci, p)
+  coef.set(off, to16(p * pow2(al)))
+  if truncated(b) { return Err(String.from("truncated JPEG: scan data ends early")) }
+  return Ok(0)
+}
+
+fn block_dc_refine(b: mut Bits, data: view [UInt8], coef: mut List<Int16>, off: Int, al: Int) -> Result<Int, String> {
+  let bit = get_bits(b, data, 1)
+  if bit == 1 { coef.set(off, to16(coef.at(off).to_int() + pow2(al))) }
+  if truncated(b) { return Err(String.from("truncated JPEG: scan data ends early")) }
+  return Ok(0)
+}
+
+fn block_ac_first(
+  b: mut Bits,
+  data: view [UInt8],
+  ac: view Huff,
+  zz: view List<Int>,
+  st: mut St,
+  coef: mut List<Int16>,
+  off: Int,
+  ss: Int,
+  se: Int,
+  al: Int,
+) -> Result<Int, String> {
+  if st.eobrun > 0 {
+    st.eobrun = st.eobrun - 1
+    return Ok(0)
+  }
+  var k = ss
+  while k <= se {
+    let rs = sym(b, data, ac)?
+    let r = rs / 16
+    let s = rs % 16
+    if s != 0 {
+      k = k + r
+      if k > se { return Err(String.from("coefficient index outside the spectral band")) }
+      let v = receive_extend(b, data, s)
+      coef.set(off + zz.at(k), to16(v * pow2(al)))
+    } else if r == 15 {
+      k = k + 15
+    } else {
+      var run = pow2(r)
+      if r > 0 { run = run + get_bits(b, data, r) }
+      st.eobrun = run - 1
+      k = se
+    }
+    k = k + 1
+  }
+  if truncated(b) { return Err(String.from("truncated JPEG: scan data ends early")) }
+  return Ok(0)
+}
+
+// refine one already non-zero coefficient with the next bit
+fn refine_one(b: mut Bits, data: view [UInt8], coef: mut List<Int16>, idx: Int, p1: Int) {
+  if get_bits(b, data, 1) == 1 {
+    let c = coef.at(idx).to_int()
+    coef.set(idx, to16(if c > 0 { c + p1 } else { c - p1 }))
+  }
+}
+
+fn block_ac_refine(
+  b: mut Bits,
+  data: view [UInt8],
+  ac: view Huff,
+  zz: view List<Int>,
+  st: mut St,
+  coef: mut List<Int16>,
+  off: Int,
+  ss: Int,
+  se: Int,
+  al: Int,
+) -> Result<Int, String> {
+  let p1 = pow2(al)
+  var k = ss
+  if st.eobrun == 0 {
+    var stop = false
+    while k <= se && !stop {
+      let rs = sym(b, data, ac)?
+      var r = rs / 16
+      let s0 = rs % 16
+      var s = 0
+      if s0 != 0 {
+        if s0 != 1 { return Err(String.from("invalid refinement magnitude")) }
+        s = if get_bits(b, data, 1) == 1 { p1 } else { -p1 }
+      } else if r != 15 {
+        var run = pow2(r)
+        if r > 0 { run = run + get_bits(b, data, r) }
+        st.eobrun = run
+        stop = true
+      }
+      if !stop {
+        var go = true
+        while k <= se && go {
+          let idx = off + zz.at(k)
+          if coef.at(idx).to_int() != 0 {
+            refine_one(b, data, coef, idx, p1)
+            k = k + 1
+          } else {
+            r = r - 1
+            if r < 0 { go = false } else { k = k + 1 }
+          }
+        }
+        if s != 0 {
+          if k > se { return Err(String.from("coefficient index outside the spectral band")) }
+          coef.set(off + zz.at(k), to16(s))
+        }
+        k = k + 1
+      }
+    }
+  }
+  if st.eobrun > 0 {
+    while k <= se {
+      let idx = off + zz.at(k)
+      if coef.at(idx).to_int() != 0 { refine_one(b, data, coef, idx, p1) }
+      k = k + 1
+    }
+    st.eobrun = st.eobrun - 1
+  }
+  if truncated(b) { return Err(String.from("truncated JPEG: scan data ends early")) }
+  return Ok(0)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// scans
+
+fn restart(b: mut Bits, data: view [UInt8], n: Int) -> Result<Int, String> {
+  b.acc = 0
+  b.n = 0
+  b.fake = 0
+  var p = b.pos
+  while p + 1 < b.end && data[p].to_int() == 255 && data[p + 1].to_int() == 255 { p = p + 1 }
+  if p + 1 >= b.end || data[p].to_int() != 255 || data[p + 1].to_int() != 208 + n % 8 {
+    return Err(String.from("restart marker missing or out of sequence"))
+  }
+  b.pos = p + 2
+  b.marker = 0
+  return Ok(0)
+}
+
+fn do_block(
+  data: view [UInt8],
+  b: mut Bits,
+  fr: view Frame,
+  sc: view Scan,
+  dc: view List<Huff>,
+  ac: view List<Huff>,
+  quants: view List<List<Int>>,
+  zz: view List<Int>,
+  st: mut St,
+  planes: mut List<List<UInt8>>,
+  coefs: mut List<List<Int16>>,
+  blk: mut List<Int>,
+  ws: mut List<Int>,
+  ci: Int,
+  k: Int,
+  bx: Int,
+  by: Int,
+) -> Result<Int, String> {
+  let bw = fr.comp.at(ci).bw
+  if !fr.progressive {
+    let _ = block_seq(b, data, dc.at(sc.td.at(k)), ac.at(sc.ta.at(k)), quants.at(ci), zz, st, ci, blk)?
+    idct(blk, ws, planes[ci], by * 8 * bw * 8 + bx * 8, bw * 8)
+  } else {
+    let off = (by * bw + bx) * 64
+    if sc.ss == 0 {
+      if sc.ah == 0 {
+        let _ = block_dc_first(b, data, dc.at(sc.td.at(k)), st, ci, coefs[ci], off, sc.al)?
+      } else {
+        let _ = block_dc_refine(b, data, coefs[ci], off, sc.al)?
+      }
+    } else if sc.ah == 0 {
+      let _ = block_ac_first(b, data, ac.at(sc.ta.at(k)), zz, st, coefs[ci], off, sc.ss, sc.se, sc.al)?
+    } else {
+      let _ = block_ac_refine(b, data, ac.at(sc.ta.at(k)), zz, st, coefs[ci], off, sc.ss, sc.se, sc.al)?
+    }
+  }
+  return Ok(0)
+}
+
+fn decode_scan(
+  data: view [UInt8],
+  b: mut Bits,
+  fr: view Frame,
+  sc: view Scan,
+  ri: Int,
+  dc: view List<Huff>,
+  ac: view List<Huff>,
+  quants: view List<List<Int>>,
+  zz: view List<Int>,
+  st: mut St,
+  planes: mut List<List<UInt8>>,
+  coefs: mut List<List<Int16>>,
+  blk: mut List<Int>,
+  ws: mut List<Int>,
+) -> Result<Int, String> {
+  let single = sc.idx.len() == 1
+  var total = fr.mcux * fr.mcuy
+  var rbw = 1
+  if single {
+    rbw = fr.comp.at(sc.idx.at(0)).rbw
+    total = rbw * fr.comp.at(sc.idx.at(0)).rbh
+  }
+  var rst = 0
+  for u in 0..total {
+    if ri > 0 && u > 0 && u % ri == 0 {
+      let _ = restart(b, data, rst)?
+      rst = rst + 1
+      for i in 0..st.pred.len() { st.pred.set(i, 0) }
+      st.eobrun = 0
+    }
+    if single {
+      let ci = sc.idx.at(0)
+      let _ = do_block(data, b, fr, sc, dc, ac, quants, zz, st, planes, coefs, blk, ws, ci, 0, u % rbw, u / rbw)?
+    } else {
+      let mx = u % fr.mcux
+      let my = u / fr.mcux
+      for k in 0..sc.idx.len() {
+        let ci = sc.idx.at(k)
+        let h = fr.comp.at(ci).h
+        let v = fr.comp.at(ci).v
+        for vy in 0..v {
+          for hx in 0..h {
+            let _ = do_block(data, b, fr, sc, dc, ac, quants, zz, st, planes, coefs, blk, ws, ci, k, mx * h + hx, my * v + vy)?
+          }
+        }
+      }
+    }
+  }
+  return Ok(0)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// segments
+
+// the next marker code at or after `pos`, and the offset just after it; skips bytes that are not markers, fill
+// bytes, stuffed zeros, restart markers and TEM. Err at the end of the data.
+fn next_marker(data: view [UInt8], pos: Int, after: mut Int) -> Result<Int, String> {
+  var p = pos
+  let n = data.len()
+  while p + 1 < n {
+    if data[p].to_int() == 255 {
+      let m = data[p + 1].to_int()
+      if m == 255 {
+        p = p + 1
+      } else if m == 0 || m == 1 || (m >= 208 && m <= 215) {
+        p = p + 2
+      } else {
+        after = p + 2
+        return Ok(m)
+      }
+    } else {
+      p = p + 1
+    }
+  }
+  return Err(String.from("no more markers"))
+}
+
+fn parse_sof(data: view [UInt8], at: Int, len: Int, progressive: Bool) -> Result<Frame, String> {
+  if len < 6 { return Err(String.from("truncated JPEG: frame header too short")) }
+  let precision = data[at].to_int()
+  if precision != 8 { return Err("unsupported sample precision {precision}: only 8-bit JPEG is read") }
+  let h = be16(data, at + 1)
+  let w = be16(data, at + 3)
+  let nf = data[at + 5].to_int()
+  if w < 1 { return Err(String.from("JPEG with a zero width")) }
+  if h < 1 { return Err(String.from("JPEG with a zero height (DNL is not supported)")) }
+  if w > limits.MAX_JPEG_SIDE || h > limits.MAX_JPEG_SIDE {
+    return Err("JPEG side above {limits.MAX_JPEG_SIDE}, got {w}x{h}")
+  }
+  // both sides are at most 16384, so the product cannot overflow
+  if w * h > limits.MAX_JPEG_PIXELS { return Err("JPEG of {w}x{h} exceeds {limits.MAX_JPEG_PIXELS} pixels") }
+  if nf == 4 { return Err(String.from("four-component JPEG (CMYK) is not supported")) }
+  if nf != 1 && nf != 3 { return Err("unsupported number of components {nf}") }
+  if len != 6 + 3 * nf { return Err(String.from("frame header length does not match its components")) }
+  var raw = List<Comp>.new()
+  var hmax = 1
+  var vmax = 1
+  for i in 0..nf {
+    let o = at + 6 + i * 3
+    let id = data[o].to_int()
+    var hs = data[o + 1].to_int() / 16
+    var vs = data[o + 1].to_int() % 16
+    let tq = data[o + 2].to_int()
+    if hs < 1 || hs > 4 || vs < 1 || vs > 4 { return Err(String.from("sampling factor outside 1..4")) }
+    if tq > 3 { return Err(String.from("quantization table number above 3")) }
+    for j in 0..raw.len() {
+      if raw.at(j).id == id { return Err(String.from("two components with the same identifier")) }
+    }
+    if nf == 1 {
+      hs = 1
+      vs = 1
+    }
+    if hs > hmax { hmax = hs }
+    if vs > vmax { vmax = vs }
+    raw.push(Comp { id: id, h: hs, v: vs, tq: tq, bw: 0, bh: 0, rbw: 0, rbh: 0 })
+  }
+  let mcux = ceil_div(w, 8 * hmax)
+  let mcuy = ceil_div(h, 8 * vmax)
+  var comp = List<Comp>.new()
+  for i in 0..nf {
+    let c = raw.at(i)
+    // samples of the component: width * h / hmax rounded up
+    let cw = ceil_div(w * c.h, hmax)
+    let ch = ceil_div(h * c.v, vmax)
+    comp.push(Comp {
+      id: c.id,
+      h: c.h,
+      v: c.v,
+      tq: c.tq,
+      bw: mcux * c.h,
+      bh: mcuy * c.v,
+      rbw: ceil_div(cw, 8),
+      rbh: ceil_div(ch, 8),
+    })
+  }
+  return Ok(Frame { width: w, height: h, progressive: progressive, hmax: hmax, vmax: vmax, mcux: mcux, mcuy: mcuy, comp: move comp })
+}
+
+fn is_sof_unsupported(m: Int) -> Bool {
+  // lossless, hierarchical and arithmetic processes, the reserved JPG marker, arithmetic conditioning and DNL
+  return m == 200 || m == 204 || m == 220 || m == 195 || m == 197 || m == 198 || m == 199 || m == 201 || m == 202 || m == 203 || m == 205 || m == 206 || m == 207
+}
+
+/// Read and validate only the header of a JPEG: the frame size, components and kind. Applies the caps of the
+/// JPEG reader (`limits.MAX_JPEG_SIDE`, `limits.MAX_JPEG_PIXELS`, `limits.MAX_JPEG_BYTES`), not the smaller caps of a
+/// surface; `decode` applies both.
+pub fn info(bytes: view [UInt8]) -> Result<JpegInfo, String> {
+  if bytes.len() > limits.MAX_JPEG_BYTES { return Err("JPEG file above {limits.MAX_JPEG_BYTES} bytes") }
+  if bytes.len() < 4 { return Err(String.from("JPEG shorter than a marker pair")) }
+  if bytes[0].to_int() != 255 || bytes[1].to_int() != 216 { return Err(String.from("not a JPEG: bad signature")) }
+  var pos = 2
+  while true {
+    var after = 0
+    let m = next_marker(bytes, pos, after)?
+    if m == 217 || m == 218 { return Err(String.from("JPEG without a frame header")) }
+    if m == 216 { return Err(String.from("second start-of-image marker")) }
+    if after + 2 > bytes.len() { return Err(String.from("truncated JPEG: segment length missing")) }
+    let len = be16(bytes, after)
+    if len < 2 || after + len > bytes.len() { return Err(String.from("truncated JPEG: segment runs past the end of the file")) }
+    if m == 192 || m == 193 || m == 194 {
+      let fr = parse_sof(bytes, after + 2, len - 2, m == 194)?
+      return Ok(JpegInfo {
+        width: fr.width,
+        height: fr.height,
+        components: fr.comp.len(),
+        precision: 8,
+        progressive: m == 194,
+      })
+    }
+    if is_sof_unsupported(m) { return Err("unsupported JPEG process (marker {m}): arithmetic, lossless and hierarchical are not read") }
+    pos = after + len
+  }
+  return Err(String.from("JPEG without a frame header"))
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the decoder
+
+fn alloc_planes(fr: view Frame) -> Result<List<List<UInt8>>, String> {
+  var total = 0
+  for i in 0..fr.comp.len() { total = total + fr.comp.at(i).bw * fr.comp.at(i).bh * 64 }
+  if total > limits.MAX_JPEG_PLANE_BYTES { return Err("JPEG needs {total} bytes of sample planes, above {limits.MAX_JPEG_PLANE_BYTES}") }
+  var planes = List<List<UInt8>>.new()
+  for i in 0..fr.comp.len() {
+    var p = List<UInt8>.new()
+    for _ in 0..fr.comp.at(i).bw * fr.comp.at(i).bh * 64 { p.push(0u8) }
+    planes.push(move p)
+  }
+  return Ok(move planes)
+}
+
+fn alloc_coefs(fr: view Frame) -> Result<List<List<Int16>>, String> {
+  var total = 0
+  for i in 0..fr.comp.len() { total = total + fr.comp.at(i).bw * fr.comp.at(i).bh * 64 }
+  if total * 2 > limits.MAX_JPEG_COEFF_BYTES {
+    return Err("progressive JPEG needs {total * 2} bytes of coefficients, above {limits.MAX_JPEG_COEFF_BYTES}")
+  }
+  var coefs = List<List<Int16>>.new()
+  for i in 0..fr.comp.len() {
+    var p = List<Int16>.new()
+    for _ in 0..fr.comp.at(i).bw * fr.comp.at(i).bh * 64 { p.push(0i16) }
+    coefs.push(move p)
+  }
+  return Ok(move coefs)
+}
+
+fn parse_sos(data: view [UInt8], at: Int, len: Int, fr: view Frame) -> Result<Scan, String> {
+  if len < 1 { return Err(String.from("truncated JPEG: scan header too short")) }
+  let ns = data[at].to_int()
+  if ns < 1 || ns > 4 || ns > fr.comp.len() { return Err("scan with {ns} components") }
+  if len != 4 + 2 * ns { return Err(String.from("scan header length does not match its components")) }
+  var idx = List<Int>.new()
+  var td = List<Int>.new()
+  var ta = List<Int>.new()
+  var blocks = 0
+  for i in 0..ns {
+    let id = data[at + 1 + i * 2].to_int()
+    let t = data[at + 2 + i * 2].to_int()
+    var found = -1
+    for j in 0..fr.comp.len() {
+      if fr.comp.at(j).id == id { found = j }
+    }
+    if found < 0 { return Err(String.from("scan names a component that the frame does not have")) }
+    for j in 0..idx.len() {
+      if idx.at(j) == found { return Err(String.from("scan names a component twice")) }
+    }
+    if t / 16 > 3 || t % 16 > 3 { return Err(String.from("Huffman table number above 3")) }
+    idx.push(found)
+    td.push(t / 16)
+    ta.push(t % 16)
+    blocks = blocks + fr.comp.at(found).h * fr.comp.at(found).v
+  }
+  if ns > 1 && blocks > 10 { return Err(String.from("scan MCU has more than 10 blocks")) }
+  let ss = data[at + 1 + ns * 2].to_int()
+  let se = data[at + 2 + ns * 2].to_int()
+  let ah = data[at + 3 + ns * 2].to_int() / 16
+  let al = data[at + 3 + ns * 2].to_int() % 16
+  if !fr.progressive {
+    if ss != 0 || se != 63 || ah != 0 || al != 0 { return Err(String.from("sequential scan with a spectral band or successive approximation")) }
+  } else {
+    if ss > se || se > 63 { return Err(String.from("invalid spectral selection")) }
+    if ah > 13 || al > 13 { return Err(String.from("invalid successive approximation")) }
+    if ss == 0 && se != 0 { return Err(String.from("progressive scan mixes the DC and AC bands")) }
+    if ss > 0 && ns != 1 { return Err(String.from("progressive AC scan with several components")) }
+    if ah != 0 && ah != al + 1 { return Err(String.from("successive approximation does not step by one bit")) }
+  }
+  return Ok(Scan { idx: move idx, td: move td, ta: move ta, ss: ss, se: se, ah: ah, al: al })
+}
+
+fn parse_dqt(data: view [UInt8], at: Int, len: Int, qt: mut List<List<Int>>, qt_ok: mut List<Bool>, zz: view List<Int>) -> Result<Int, String> {
+  var p = at
+  let end = at + len
+  while p < end {
+    let pq = data[p].to_int() / 16
+    let tq = data[p].to_int() % 16
+    if pq > 1 { return Err(String.from("quantization table precision other than 8 or 16 bits")) }
+    if tq > 3 { return Err(String.from("quantization table number above 3")) }
+    let size = if pq == 0 { 64 } else { 128 }
+    if p + 1 + size > end { return Err(String.from("truncated JPEG: quantization table runs past its segment")) }
+    var t = List<Int>.new()
+    for _ in 0..64 { t.push(1) }
+    for i in 0..64 {
+      let v = if pq == 0 { data[p + 1 + i].to_int() } else { be16(data, p + 1 + i * 2) }
+      t.set(zz.at(i), v)
+    }
+    qt.set(tq, move t)
+    qt_ok.set(tq, true)
+    p = p + 1 + size
+  }
+  return Ok(0)
+}
+
+fn parse_dht(data: view [UInt8], at: Int, len: Int, dc: mut List<Huff>, ac: mut List<Huff>) -> Result<Int, String> {
+  var p = at
+  let end = at + len
+  while p < end {
+    let tc = data[p].to_int() / 16
+    let th = data[p].to_int() % 16
+    if tc > 1 || th > 3 { return Err(String.from("Huffman table class or number out of range")) }
+    if p + 17 > end { return Err(String.from("truncated JPEG: Huffman table header runs past its segment")) }
+    var counts = List<Int>.new()
+    var total = 0
+    for i in 0..16 {
+      counts.push(data[p + 1 + i].to_int())
+      total = total + data[p + 1 + i].to_int()
+    }
+    if total > 256 { return Err(String.from("Huffman table with more than 256 symbols")) }
+    if p + 17 + total > end { return Err(String.from("truncated JPEG: Huffman symbols run past their segment")) }
+    var vals = List<Int>.new()
+    for i in 0..total { vals.push(data[p + 17 + i].to_int()) }
+    let h = build_huff(counts, vals)?
+    if tc == 0 { dc.set(th, move h) } else { ac.set(th, move h) }
+    p = p + 17 + total
+  }
+  return Ok(0)
+}
+
+// One row of a component at the size of the image. A component sampled at half the width (and half or full height)
+// is upsampled with the usual triangle filter (three parts the nearer sample, one the farther,
+// with its fixed rounding), which keeps color edges smooth; any other ratio is replicated. `row` gets `w` samples.
+fn upsample_row(plane: view List<UInt8>, stride: Int, w: Int, h: Int, c: view Comp, fr: view Frame, y: Int, tmp: mut List<Int>, row: mut List<Int>) {
+  let cw = ceil_div(w * c.h, fr.hmax)
+  let ch = ceil_div(h * c.v, fr.vmax)
+  let wide = c.h * 2 == fr.hmax
+  let tall = c.v * 2 == fr.vmax
+  let same_w = c.h == fr.hmax
+  let same_h = c.v == fr.vmax
+  if same_w && same_h {
+    let base = y * stride
+    for x in 0..w { row.set(x, plane.at(base + x).to_int()) }
+  } else if wide && tall && cw > 2 {
+    let near = y / 2
+    let far = clamp_int(if y % 2 == 0 { near - 1 } else { near + 1 }, 0, ch - 1)
+    for i in 0..cw { tmp.set(i, plane.at(near * stride + i).to_int() * 3 + plane.at(far * stride + i).to_int()) }
+    for x in 0..w {
+      let i = x / 2
+      if x % 2 == 0 {
+        row.set(x, (tmp.at(i) * 3 + tmp.at(if i > 0 { i - 1 } else { 0 }) + 8) / 16)
+      } else {
+        row.set(x, (tmp.at(i) * 3 + tmp.at(if i < cw - 1 { i + 1 } else { cw - 1 }) + 7) / 16)
+      }
+    }
+  } else if wide && same_h && cw > 2 {
+    let base = y * stride
+    for x in 0..w {
+      let i = x / 2
+      let here = plane.at(base + i).to_int() * 3
+      if x % 2 == 0 {
+        row.set(x, (here + plane.at(base + (if i > 0 { i - 1 } else { 0 })).to_int() + 1) / 4)
+      } else {
+        row.set(x, (here + plane.at(base + (if i < cw - 1 { i + 1 } else { cw - 1 })).to_int() + 2) / 4)
+      }
+    }
+  } else if same_w && tall {
+    let near = y / 2
+    let far = clamp_int(if y % 2 == 0 { near - 1 } else { near + 1 }, 0, ch - 1)
+    let bias = if y % 2 == 0 { 1 } else { 2 }
+    for x in 0..w { row.set(x, (plane.at(near * stride + x).to_int() * 3 + plane.at(far * stride + x).to_int() + bias) / 4) }
+  } else {
+    let base = (y * c.v / fr.vmax) * stride
+    for x in 0..w { row.set(x, plane.at(base + x * c.h / fr.hmax).to_int()) }
+  }
+}
+
+fn ycc_tables() -> List<List<Int>> {
+  // the JFIF equations in 16-bit fixed point: R = Y + 1.402 Cr, B = Y + 1.772 Cb, G = Y - 0.34414 Cb - 0.71414 Cr
+  var t = List<List<Int>>.new()
+  var crr = List<Int>.new()
+  var cbb = List<Int>.new()
+  var crg = List<Int>.new()
+  var cbg = List<Int>.new()
+  for i in 0..256 {
+    let x = i - 128
+    crr.push(floor_div(91881 * x + 32768, 65536))
+    cbb.push(floor_div(116130 * x + 32768, 65536))
+    crg.push(-46802 * x)
+    cbg.push(-22554 * x + 32768)
+  }
+  t.push(move crr)
+  t.push(move cbb)
+  t.push(move crg)
+  t.push(move cbg)
+  return t
+}
+
+fn floor_div(a: Int, d: Int) -> Int {
+  if a >= 0 { return a / d }
+  return -((-a + d - 1) / d)
+}
+
+fn to_surface(fr: view Frame, planes: view List<List<UInt8>>, rgb: Bool) -> Result<surface.Surface, String> {
+  var out = surface.surface(fr.width, fr.height)?
+  let w = fr.width
+  let h = fr.height
+  if fr.comp.len() == 1 {
+    let stride = fr.comp.at(0).bw * 8
+    for y in 0..h {
+      for x in 0..w {
+        let v = planes.at(0).at(y * stride + x)
+        let o = (y * w + x) * 4
+        out.pixels.set(o, v)
+        out.pixels.set(o + 1, v)
+        out.pixels.set(o + 2, v)
+        out.pixels.set(o + 3, 255u8)
+      }
+    }
+    return Ok(move out)
+  }
+  var tmp = List<Int>.new()
+  var row0 = List<Int>.new()
+  var row1 = List<Int>.new()
+  var row2 = List<Int>.new()
+  for _ in 0..w + 2 {
+    tmp.push(0)
+    row0.push(0)
+    row1.push(0)
+    row2.push(0)
+  }
+  let t = ycc_tables()
+  for y in 0..h {
+    upsample_row(planes.at(0), fr.comp.at(0).bw * 8, w, h, fr.comp.at(0), fr, y, tmp, row0)
+    upsample_row(planes.at(1), fr.comp.at(1).bw * 8, w, h, fr.comp.at(1), fr, y, tmp, row1)
+    upsample_row(planes.at(2), fr.comp.at(2).bw * 8, w, h, fr.comp.at(2), fr, y, tmp, row2)
+    for x in 0..w {
+      let a = row0.at(x)
+      let b = row1.at(x)
+      let c = row2.at(x)
+      var r = a
+      var g = b
+      var bl = c
+      if !rgb {
+        r = clamp_int(a + t.at(0).at(c), 0, 255)
+        g = clamp_int(a + floor_div(t.at(3).at(b) + t.at(2).at(c), 65536), 0, 255)
+        bl = clamp_int(a + t.at(1).at(b), 0, 255)
+      }
+      let o = (y * w + x) * 4
+      out.pixels.set(o, r.to_uint8())
+      out.pixels.set(o + 1, g.to_uint8())
+      out.pixels.set(o + 2, bl.to_uint8())
+      out.pixels.set(o + 3, 255u8)
+    }
+  }
+  return Ok(move out)
+}
+
+/// Decode a JPEG file into an opaque surface. Reads baseline, extended sequential and progressive Huffman JPEG
+/// with 8-bit samples, one component (gray) or three (YCbCr, or RGB when the Adobe flag or the component names say
+/// so), any sampling factors and restart intervals. Fails, without panicking, on any malformed, truncated or
+/// oversized input; the error names the first problem found. The size caps are checked from the header before
+/// memory is reserved: a JPEG side above 16,384 or more than 64 Mpx is refused, and so is anything that would not
+/// fit in a surface (`limits.MAX_SURFACE_SIDE`, `limits.MAX_SURFACE_PIXELS`). Chroma is upsampled by replication;
+/// the pixels are taken as sRGB; EXIF orientation and color profiles are ignored.
+pub fn decode(bytes: view [UInt8]) -> Result<surface.Surface, String> {
+  let head = info(bytes)?
+  if head.width > limits.MAX_SURFACE_SIDE || head.height > limits.MAX_SURFACE_SIDE {
+    return Err("JPEG side above the surface limit {limits.MAX_SURFACE_SIDE}, got {head.width}x{head.height}")
+  }
+  if head.width * head.height > limits.MAX_SURFACE_PIXELS {
+    return Err("JPEG of {head.width}x{head.height} exceeds the surface limit of {limits.MAX_SURFACE_PIXELS} pixels")
+  }
+  let zz = zigzag_list()
+  var qt = List<List<Int>>.new()
+  var qt_ok = List<Bool>.new()
+  var dc = List<Huff>.new()
+  var ac = List<Huff>.new()
+  for _ in 0..4 {
+    qt.push(List<Int>.new())
+    qt_ok.push(false)
+    dc.push(empty_huff())
+    ac.push(empty_huff())
+  }
+  var fr = no_frame()
+  var have_frame = false
+  var quants = List<List<Int>>.new()
+  var planes = List<List<UInt8>>.new()
+  var coefs = List<List<Int16>>.new()
+  var st = St { pred: List<Int>.new(), eobrun: 0, seen: List<Bool>.new() }
+  var blk = List<Int>.new()
+  var ws = List<Int>.new()
+  for _ in 0..64 {
+    blk.push(0)
+    ws.push(0)
+  }
+  var ri = 0
+  var adobe = -1
+  var jfif = false
+  var scans = 0
+  var pos = 2
+  var done = false
+  while !done {
+    var after = 0
+    var m = 0
+    match next_marker(bytes, pos, after) {
+      Ok(v) => { m = v }
+      Err(e) => {
+        if scans == 0 { return Err(String.from("JPEG without image data")) }
+        m = 217
+        after = bytes.len()
+      }
+    }
+    if m == 217 {
+      done = true
+    } else if m == 216 {
+      return Err(String.from("second start-of-image marker"))
+    } else {
+      if after + 2 > bytes.len() { return Err(String.from("truncated JPEG: segment length missing")) }
+      let len = be16(bytes, after)
+      if len < 2 || after + len > bytes.len() { return Err(String.from("truncated JPEG: segment runs past the end of the file")) }
+      let body = after + 2
+      let blen = len - 2
+      pos = after + len
+      if m == 192 || m == 193 || m == 194 {
+        if have_frame { return Err(String.from("second frame header")) }
+        fr = parse_sof(bytes, body, blen, m == 194)?
+        have_frame = true
+        // every block costs the entropy coder at least one bit (two in a sequential scan), so a file much smaller
+        // than that cannot hold the image its header claims: refuse before any plane is reserved
+        var real_blocks = 0
+        for i in 0..fr.comp.len() { real_blocks = real_blocks + fr.comp.at(i).rbw * fr.comp.at(i).rbh }
+        let per_byte = if fr.progressive { 8 } else { 4 }
+        if real_blocks > bytes.len() * per_byte { return Err(String.from("the file is too small for the image size in its header")) }
+        for _ in 0..fr.comp.len() {
+          st.pred.push(0)
+          st.seen.push(false)
+          quants.push(List<Int>.new())
+        }
+      } else if is_sof_unsupported(m) {
+        return Err("unsupported JPEG process (marker {m}): arithmetic, lossless, hierarchical and DNL are not read")
+      } else if m == 196 {
+        let _ = parse_dht(bytes, body, blen, dc, ac)?
+      } else if m == 219 {
+        let _ = parse_dqt(bytes, body, blen, qt, qt_ok, zz)?
+      } else if m == 221 {
+        if blen != 2 { return Err(String.from("restart interval segment of the wrong size")) }
+        ri = be16(bytes, body)
+      } else if m == 224 {
+        if blen >= 5 && bytes[body].to_int() == 74 && bytes[body + 1].to_int() == 70 && bytes[body + 2].to_int() == 73 && bytes[body + 3].to_int() == 70 && bytes[body + 4].to_int() == 0 {
+          jfif = true
+        }
+      } else if m == 238 {
+        if blen >= 12 && bytes[body].to_int() == 65 && bytes[body + 1].to_int() == 100 && bytes[body + 2].to_int() == 111 && bytes[body + 3].to_int() == 98 && bytes[body + 4].to_int() == 101 {
+          adobe = bytes[body + 11].to_int()
+        }
+      } else if m == 218 {
+        if !have_frame { return Err(String.from("scan before the frame header")) }
+        scans = scans + 1
+        if scans > limits.MAX_JPEG_SCANS { return Err("more than {limits.MAX_JPEG_SCANS} scans") }
+        let sc = parse_sos(bytes, body, blen, fr)?
+        if planes.len() == 0 && coefs.len() == 0 {
+          if fr.progressive { coefs = alloc_coefs(fr)? } else { planes = alloc_planes(fr)? }
+        }
+        for k in 0..sc.idx.len() {
+          let ci = sc.idx.at(k)
+          if quants.at(ci).len() == 0 {
+            let tq = fr.comp.at(ci).tq
+            if !qt_ok.at(tq) { return Err(String.from("scan uses an undefined quantization table")) }
+            quants.set(ci, qt.at(tq).clone())
+          }
+          let needs_dc = !fr.progressive || (sc.ss == 0 && sc.ah == 0)
+          let needs_ac = !fr.progressive || sc.ss > 0
+          if needs_dc && !dc.at(sc.td.at(k)).ok { return Err(String.from("scan uses an undefined DC Huffman table")) }
+          if needs_ac && !ac.at(sc.ta.at(k)).ok { return Err(String.from("scan uses an undefined AC Huffman table")) }
+          st.seen.set(ci, true)
+        }
+        for i in 0..st.pred.len() { st.pred.set(i, 0) }
+        st.eobrun = 0
+        var bits = new_bits(body + blen, bytes.len())
+        let _ = decode_scan(bytes, bits, fr, sc, ri, dc, ac, quants, zz, st, planes, coefs, blk, ws)?
+        pos = bits.pos
+      }
+    }
+  }
+  if !have_frame || scans == 0 { return Err(String.from("JPEG without image data")) }
+  for i in 0..st.seen.len() {
+    if !st.seen.at(i) { return Err(String.from("a component of the frame has no scan")) }
+  }
+  if fr.progressive {
+    planes = alloc_planes(fr)?
+    for ci in 0..fr.comp.len() {
+      let bw = fr.comp.at(ci).bw
+      for by in 0..fr.comp.at(ci).rbh {
+        for bx in 0..fr.comp.at(ci).rbw {
+          let off = (by * bw + bx) * 64
+          for i in 0..64 {
+            let c = coefs.at(ci).at(off + i).to_int()
+            blk.set(i, clamp_int(c * quants.at(ci).at(i), -131072, 131071))
+          }
+          idct(blk, ws, planes[ci], by * 8 * bw * 8 + bx * 8, bw * 8)
+        }
+      }
+    }
+    coefs = List<List<Int16>>.new()
+  }
+  var rgb = false
+  if fr.comp.len() == 3 {
+    if adobe == 0 && !jfif { rgb = true }
+    if adobe < 0 && !jfif && fr.comp.at(0).id == 82 && fr.comp.at(1).id == 71 && fr.comp.at(2).id == 66 { rgb = true }
+  }
+  return to_surface(fr, planes, rgb)
+}
+
+/// Read the file at `path` and decode it. Files above `limits.MAX_JPEG_BYTES` are refused before they are read.
+pub fn load(path: view String) -> Result<surface.Surface, String> {
+  let size = fs.file_size(path).map_err(|e| e.show())?
+  if size > limits.MAX_JPEG_BYTES { return Err("JPEG file above {limits.MAX_JPEG_BYTES} bytes") }
+  let bytes = fs.read_bytes(path).map_err(|e| e.show())?
+  return decode(bytes)
+}

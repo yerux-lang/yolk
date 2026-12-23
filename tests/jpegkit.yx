@@ -1,0 +1,90 @@
+// Helpers for the JPEG tests: load a fixture, find and patch segments of a file, so a test can build a hostile
+// variant of a valid one.
+import std.fs
+
+pub fn fixture(name: view String) -> List<UInt8> {
+  return fs.read_bytes("tests/fixtures/{name}.jpg").unwrap()
+}
+
+pub fn expected(name: view String) -> List<UInt8> {
+  return fs.read_bytes("tests/fixtures/{name}.rgb").unwrap()
+}
+
+pub fn copy(b: view [UInt8]) -> List<UInt8> {
+  var out = List<UInt8>.new()
+  for i in 0..b.len() { out.push(b[i]) }
+  return move out
+}
+
+/// The offset of the `nth` (from 0) segment with marker `m`, walking the headers up to the first scan; -1 if absent.
+pub fn find(b: view [UInt8], m: Int, nth: Int) -> Int {
+  var i = 2
+  var seen = 0
+  while i + 3 < b.len() && b[i].to_int() == 255 {
+    let code = b[i + 1].to_int()
+    if code == m {
+      if seen == nth { return i }
+      seen = seen + 1
+    }
+    if code == 218 { return -1 }
+    i = i + 2 + b[i + 2].to_int() * 256 + b[i + 3].to_int()
+  }
+  return -1
+}
+
+/// Every segment of the headers with marker `m` is turned into a comment (0xFE), so the decoder skips it.
+pub fn blank_out(b: mut List<UInt8>, m: Int) {
+  var i = 2
+  while i + 3 < b.len() && b[i].to_int() == 255 {
+    let code = b[i + 1].to_int()
+    if code == m { b.set(i + 1, 254u8) }
+    if code == 218 { return }
+    i = i + 2 + b[i + 2].to_int() * 256 + b[i + 3].to_int()
+  }
+}
+
+pub fn set16(b: mut List<UInt8>, at: Int, v: Int) {
+  b.set(at, (v / 256).to_uint8())
+  b.set(at + 1, (v % 256).to_uint8())
+}
+
+pub fn get16(b: view [UInt8], at: Int) -> Int { return b[at].to_int() * 256 + b[at + 1].to_int() }
+
+/// The file with `n` bytes removed at `at`.
+pub fn cut(b: view [UInt8], at: Int, n: Int) -> List<UInt8> {
+  var out = List<UInt8>.new()
+  for i in 0..b.len() {
+    if i < at || i >= at + n { out.push(b[i]) }
+  }
+  return move out
+}
+
+/// The file with `extra` inserted at `at`.
+pub fn insert(b: view [UInt8], at: Int, extra: view [UInt8]) -> List<UInt8> {
+  var out = List<UInt8>.new()
+  for i in 0..b.len() {
+    if i == at { for k in 0..extra.len() { out.push(extra[k]) } }
+    out.push(b[i])
+  }
+  if at >= b.len() { for k in 0..extra.len() { out.push(extra[k]) } }
+  return move out
+}
+
+/// Replace the dimensions in the first frame header.
+pub fn set_size(b: mut List<UInt8>, width: Int, height: Int) {
+  var at = find(b, 192, 0)
+  if at < 0 { at = find(b, 194, 0) }
+  assert(at >= 0)
+  set16(b, at + 5, height)
+  set16(b, at + 7, width)
+}
+
+/// The offset of the first scan header, or -1.
+pub fn scan_at(b: view [UInt8]) -> Int {
+  var i = 2
+  while i + 3 < b.len() && b[i].to_int() == 255 {
+    if b[i + 1].to_int() == 218 { return i }
+    i = i + 2 + b[i + 2].to_int() * 256 + b[i + 3].to_int()
+  }
+  return -1
+}

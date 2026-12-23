@@ -4,6 +4,25 @@
 
 Needs Yerux 3.2.7 or newer.
 
+Phase 3b of the plan: JPEG reading.
+
+- `codec_jpeg`: `decode`, `info`, `load` and `JpegInfo`. Baseline, extended sequential and progressive Huffman JPEG with
+  8-bit samples; gray and YCbCr (or RGB by the Adobe flag); any sampling factors from 1 to 4; restart intervals;
+  8- and 16-bit quantization tables; integer inverse DCT; triangle-filter chroma upsampling for halved axes. Refused,
+  with a message: arithmetic coding, lossless, hierarchical, 12-bit, CMYK and YCCK, DNL.
+- Facade: `from_jpeg`, `load_jpeg`, `jpeg_info`, `from_image` and `load_image` (PNG or JPEG by content) and the type
+  `JpegInfo`. The result is an ordinary `Surface`, so every image call draws it.
+- `limits`: `MAX_JPEG_SIDE` (16,384), `MAX_JPEG_PIXELS` (64 Mpx), `MAX_JPEG_BYTES`, `MAX_JPEG_PLANE_BYTES`,
+  `MAX_JPEG_COEFF_BYTES` and `MAX_JPEG_SCANS`. A decode is also bound by the caps of a surface, and a file too small for
+  the blocks its header claims is refused before any plane is reserved.
+- Tests: 21 JPEG fixtures from two other encoders with the pixels of another decoder (equal byte for byte), hostile
+  cases for every cap, header field, table, scan and restart marker, every truncation of seven files, and
+  deterministic fuzzing. `tools/make_jpeg_fixtures.py` makes the files and the two benchmark photographs in
+  `bench/data`.
+- Benchmark: a 1024 by 768 baseline 4:2:0 file decodes in 64 ms and a progressive 4:4:4 one in 87 ms.
+- Output of phases 1 to 4 is unchanged.
+- Not in this round: reduced-size decoding, CMYK, arithmetic coding, JPEG writing and the extra blend modes.
+
 Phase 4 of the plan: text.
 
 - `font`: a strict TrueType reader. `parse` and `load` check the directory and the tables head, maxp, hhea, hmtx, loca,
@@ -52,7 +71,7 @@ Phase 3 of the plan: gradients, clips by path, images and shadows. The baseline 
 - Tests: 23 new goldens (54 in all), properties, a negative test for each new cap and fuzzing of random gradients,
   clips, images and shadows with coordinates up to the largest integer.
 - Benchmarks for phase 3 in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
-- Not in this round: the baseline JPEG decoder (phase 3b), conic gradients, mipmaps and the extra blend modes.
+- Not in this round: the JPEG decoder (phase 3b, now done), conic gradients, mipmaps and the extra blend modes.
 
 Phase 2 of the plan: anti-aliased paths and strokes.
 

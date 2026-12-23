@@ -35,6 +35,10 @@ canvas: Canvas.fn translate(mut self, dx: Int, dy: Int)
 canvas: Canvas.fn width(view self) -> Int
 canvas: fn canvas(target: surface.Surface) -> Canvas
 canvas: struct Canvas
+codec_jpeg: fn decode(bytes: view [UInt8]) -> Result<surface.Surface, String>
+codec_jpeg: fn info(bytes: view [UInt8]) -> Result<JpegInfo, String>
+codec_jpeg: fn load(path: view String) -> Result<surface.Surface, String>
+codec_jpeg: struct JpegInfo
 codec_png: fn decode(bytes: view [UInt8]) -> Result<surface.Surface, String>
 codec_png: fn encode(s: view surface.Surface) -> Result<List<UInt8>, String>
 codec_png: fn info(bytes: view [UInt8]) -> Result<PngInfo, String>
@@ -166,6 +170,12 @@ limits: const MAX_GLYPH_PIXELS: Int
 limits: const MAX_GLYPH_POINTS: Int
 limits: const MAX_GRADIENT_STOPS: Int
 limits: const MAX_INFLATED_BYTES: Int
+limits: const MAX_JPEG_BYTES: Int
+limits: const MAX_JPEG_COEFF_BYTES: Int
+limits: const MAX_JPEG_PIXELS: Int
+limits: const MAX_JPEG_PLANE_BYTES: Int
+limits: const MAX_JPEG_SCANS: Int
+limits: const MAX_JPEG_SIDE: Int
 limits: const MAX_LINE_WIDTH: Int
 limits: const MAX_PATH_POINTS: Int
 limits: const MAX_PATH_VERBS: Int
@@ -272,12 +282,17 @@ yolk: fn black() -> Color
 yolk: fn blur(s: view Surface, radius: Int) -> Result<Surface, String>
 yolk: fn canvas(target: Surface) -> Canvas
 yolk: fn diff(a: view Surface, b: view Surface, tolerance: Int) -> DiffReport
+yolk: fn from_image(bytes: view [UInt8]) -> Result<Surface, String>
+yolk: fn from_jpeg(bytes: view [UInt8]) -> Result<Surface, String>
 yolk: fn from_png(bytes: view [UInt8]) -> Result<Surface, String>
 yolk: fn glyph_cache(max_bytes: Int) -> Result<GlyphCache, String>
 yolk: fn hex(value: Int) -> Color
 yolk: fn image_paint() -> ImagePaint
+yolk: fn jpeg_info(bytes: view [UInt8]) -> Result<JpegInfo, String>
 yolk: fn linear_gradient(x0: Int, y0: Int, x1: Int, y1: Int, stops: view [Stop], extend: Extend) -> Result<Shader, String>
 yolk: fn load_font(path: view String) -> Result<Font, String>
+yolk: fn load_image(path: view String) -> Result<Surface, String>
+yolk: fn load_jpeg(path: view String) -> Result<Surface, String>
 yolk: fn load_png(path: view String) -> Result<Surface, String>
 yolk: fn measure_text(f: view Font, s: view String, st: view TextStyle) -> Result<Measure, String>
 yolk: fn new_surface(width: Int, height: Int) -> Result<Surface, String>

@@ -69,3 +69,17 @@ pub const MAX_FONT_SIZE: Int = 512
 pub const MAX_TEXT_BYTES: Int = 1048576
 /// Largest number of lines of one text.
 pub const MAX_TEXT_LINES: Int = 16384
+/// Largest width or height of a JPEG the reader accepts, from its header. A surface is smaller (`MAX_SURFACE_SIDE`), so
+/// `codec_jpeg.decode` refuses what does not fit a surface too; `codec_jpeg.info` applies only this cap.
+pub const MAX_JPEG_SIDE: Int = 16384
+/// Largest number of pixels of a JPEG the reader accepts, from its header (64 Mpx).
+pub const MAX_JPEG_PIXELS: Int = 67108864
+/// Largest JPEG file the reader accepts, in bytes.
+pub const MAX_JPEG_BYTES: Int = 134217728
+/// Largest total size of the sample planes of one JPEG decode, in bytes (one byte per sample, padded to whole blocks).
+pub const MAX_JPEG_PLANE_BYTES: Int = 134217728
+/// Largest total size of the coefficients a progressive JPEG keeps, in bytes (two bytes per coefficient, padded to
+/// whole blocks).
+pub const MAX_JPEG_COEFF_BYTES: Int = 268435456
+/// Largest number of scans of one JPEG.
+pub const MAX_JPEG_SCANS: Int = 256

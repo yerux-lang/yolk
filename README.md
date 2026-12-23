@@ -11,10 +11,10 @@ Yerux 3.2.7 or newer. New here? Read [Getting started](docs/getting-started.md);
 [API](docs/API.txt) · [Stability](docs/STABILITY.md) · [Benchmarks](docs/BENCHMARKS.md) · [Testing](docs/testing.md) ·
 [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
 
-Status: **0.1.0 released, phase 4 of 5 in the working tree (see the [changelog](CHANGELOG.md)).** Surfaces, colors,
-rectangles, lines, clipping by rectangle and by path, PNG reading and writing, anti-aliased paths with curves, fills
-and strokes, linear and radial gradients, scaled and transformed images, soft shadows and text in TrueType fonts work
-and are tested. JPEG reading (phase 3b) and the window of Yonder (phase 5) come next (see the table below).
+Status: **0.1.0 released, phase 4 of 5 and phase 3b in the working tree (see the [changelog](CHANGELOG.md)).** Surfaces, colors,
+rectangles, lines, clipping by rectangle and by path, PNG reading and writing, JPEG reading (baseline and progressive),
+anti-aliased paths with curves, fills and strokes, linear and radial gradients, scaled and transformed images, soft
+shadows and text in TrueType fonts work and are tested. The window of Yonder (phase 5) comes next (see the table below).
 
 ```toml
 [dependencies]
@@ -69,6 +69,8 @@ Path coordinates are 24.8 fixed point (256 units to a pixel), so curves and edge
   string (strict UTF-8, line breaks, kerning, left, centre or right alignment, a box width with an ellipsis), places
   glyphs at quarter-pixel positions on a pixel baseline and blends them with the paint: color or shader, blend mode,
   clip and clip masks. `measure_text` gives the size without drawing. A text of 2,000 characters takes about 10 ms.
+- **JPEG**: `from_jpeg`, `load_jpeg` and `codec_jpeg.decode` read baseline, extended sequential and progressive Huffman
+  JPEG into an opaque `Surface`, which every image call then draws. See [JPEG](#jpeg) for exactly what is covered.
 - **Blending**: source-over, source, clear, destination-in and destination-out, with exact rounded division by 255.
   Blending is done directly on sRGB values; there is no color management.
 - **Numbers**: `Int` throughout. Pixel coordinates are whole pixels; points use 24.8 fixed point and matrices use
@@ -88,7 +90,39 @@ Path coordinates are 24.8 fixed point (256 units to a pixel), so curves and edge
   test for each new cap. Phase 4 adds 27 goldens of text (81 in all), properties (the width of a line is the sum of the
   advances, doubling the size doubles the measures, empty text draws nothing, cached and fresh glyphs draw the same
   pixels), a negative test for every cap and for 28 broken fonts, and deterministic fuzzing of mutated fonts and of
-  random text.
+  random text. Phase 3b adds 21 JPEG files written by two other encoders, each decoded byte for byte like the pixels
+  another decoder gave for it, about 70 hostile cases (every cap, every header field, tables, scans, restart markers,
+  every truncation of five baseline and two progressive files) and deterministic fuzzing of mutated JPEG files.
+
+## JPEG
+
+`codec_jpeg.decode` (facade: `from_jpeg`, `load_jpeg`, and `from_image` and `load_image`, which pick PNG or JPEG from the
+first bytes) reads a JPEG file into an opaque RGBA `Surface`. `codec_jpeg.info` (`jpeg_info`) reads only the header.
+
+| Feature | Read |
+|---|---|
+| Baseline sequential (SOF0) and extended sequential (SOF1), Huffman, 8-bit | yes |
+| Progressive (SOF2): spectral selection and successive approximation, DC and AC refinement, end-of-band runs | yes |
+| Components | 1 (gray), 3 (YCbCr; RGB when an Adobe marker says transform 0 without a JFIF marker, or the components are named R, G, B) |
+| Sampling factors | any from 1 to 4 per axis (4:4:4, 4:2:2, 4:4:0, 4:2:0, 4:1:1 and odd ones); a MCU may hold up to 10 blocks |
+| Chroma upsampling | the triangle filter for halved width and/or height (4:2:2, 4:4:0, 4:2:0), replication for any other ratio |
+| Scans | interleaved and one per component, any number up to 256 |
+| Restart intervals | yes, markers checked in order |
+| Quantization tables | 8 and 16 bit, up to four, taken when a component's first scan starts |
+| Huffman tables | up to four of each class, validated (over-subscribed codes refused) |
+| Inverse DCT | integer, 13-bit constants, rounded; the same bytes on every machine |
+| Arithmetic coding, lossless, hierarchical, 12-bit samples, CMYK and YCCK, DNL | no: refused with a message |
+| EXIF orientation, color profiles, thumbnails, Exif and other APP segments | skipped, not applied |
+
+On every fixture, and on nine real photographs checked while the decoder was written, the pixels equal, byte for byte, those of another decoder. A scan that
+runs out of data, reads past a marker, uses a table that was never defined or breaks the frame is an error, not a
+partial picture; a progressive file that ends cleanly between scans decodes the scans that are there.
+
+Caps (all in [Limits](#limits), checked from the header, before memory is reserved): a side above 16,384 or more than
+64 Mpx is refused by `info` and `decode`; `decode` also refuses what a surface cannot hold (8,192 per side, 32 Mpx),
+and a file so small that it cannot hold the blocks its header claims (every block costs at least one bit), so a few
+bytes cannot make Yolk reserve a large image. Sample planes are capped at 128 MiB, the coefficients of a progressive
+file at 256 MiB, the file at 128 MiB, the scans at 256.
 
 ## Coverage against the reference engine
 
@@ -114,7 +148,7 @@ The reference is the mature, full-featured 2D engine this project is sized again
 | Image drawing and sampling (nearest, bilinear) | yes, with affine transforms; no mipmaps or cubic filters, transformed edges are not anti-aliased | 3 |
 | Blur and drop shadow | yes: three-pass box blur and a shadow helper | 3 |
 | PNG decode and encode | yes | 1 |
-| JPEG decode | no | 3b (baseline only) |
+| JPEG decode | yes: baseline, extended sequential and progressive Huffman, 8-bit, gray and YCbCr (or RGB by the Adobe flag), any sampling factors, restart intervals; not arithmetic coding, lossless, 12-bit, CMYK, EXIF orientation or color profiles (see [JPEG](#jpeg)) | 3b |
 | WebP, GIF, BMP, ICO, AVIF, JPEG encode | no, by design | none |
 | TrueType reading, glyph outlines, glyph cache | yes: strict reader (cmap 4 and 12, simple and composite glyphs, kern), outlines through the path rasterizer, a cache with a hard byte cap and LRU eviction; no PostScript outlines, collections or variable fonts | 4 |
 | Text shaping | basic only: one code point is one glyph, advances and pair kerning (`kern`; no `GPOS`), strict UTF-8, line breaks, alignment, ellipsis | 4 |
@@ -132,7 +166,7 @@ The full list is [docs/API.txt](docs/API.txt); every public name has a doc comme
 
 | Module | Holds |
 |---|---|
-| `yolk` | `new_surface`, `canvas`, `rgb`, `rgba`, `hex`, `rect`, `paint`, `stop`, `linear_gradient`, `radial_gradient`, `shaded`, `image_paint`, `blur`, `load_font`, `parse_font`, `glyph_cache`, `text_style`, `measure_text`, `to_png`, `from_png`, `save_png`, `load_png`, `diff`, `version` |
+| `yolk` | `new_surface`, `canvas`, `rgb`, `rgba`, `hex`, `rect`, `paint`, `stop`, `linear_gradient`, `radial_gradient`, `shaded`, `image_paint`, `blur`, `load_font`, `parse_font`, `glyph_cache`, `text_style`, `measure_text`, `to_png`, `from_png`, `save_png`, `load_png`, `from_jpeg`, `load_jpeg`, `jpeg_info`, `from_image`, `load_image`, `diff`, `version` |
 | `limits` | the caps, as public constants |
 | `color` | `Color`, `rgba`, `rgb`, `hex`, `premultiply`, `unpremultiply`, `div255` |
 | `geom` | `Rect`, `Point`, `Matrix`, `rotate`, `skew`, fixed-point helpers, `clamp_coord`, `div_round` |
@@ -149,6 +183,7 @@ The full list is [docs/API.txt](docs/API.txt); every public name has a doc comme
 | `paint` | `Paint`, `paint`, `shaded`, `with_blend`, `with_width`, `with_shader` |
 | `canvas` | `Canvas`, `canvas`, and its drawing methods |
 | `codec_png` | `encode`, `decode`, `info`, `save`, `load` |
+| `codec_jpeg` | `decode`, `info`, `load`, `JpegInfo` |
 | `zlib` | `deflate`, `inflate`, `deflate_zlib`, `inflate_zlib`, `adler32` |
 | `diff` | `diff`, `DiffReport` |
 | `font` | `Font`, `parse`, `load`, `Outline`; methods `glyph_index`, `advance`, `kerning`, `outline`, `has_outline`, metrics |
@@ -167,6 +202,12 @@ All in `limits.yx`, all checked before memory is reserved.
 | `MAX_DECODED_PIXELS` | 33,554,432 | pixels a decoder accepts, read from the header |
 | `MAX_PNG_BYTES` | 134,217,728 | size of a PNG file |
 | `MAX_INFLATED_BYTES` | 268,443,648 | bytes a PNG may inflate to |
+| `MAX_JPEG_SIDE` | 16,384 | width or height of a JPEG, read from its header |
+| `MAX_JPEG_PIXELS` | 67,108,864 | pixels of a JPEG, read from its header (a surface is smaller: `decode` applies both) |
+| `MAX_JPEG_BYTES` | 134,217,728 | size of a JPEG file |
+| `MAX_JPEG_PLANE_BYTES` | 134,217,728 | bytes of sample planes of one decode, padded to whole blocks |
+| `MAX_JPEG_COEFF_BYTES` | 268,435,456 | bytes of coefficients a progressive JPEG keeps |
+| `MAX_JPEG_SCANS` | 256 | scans of one JPEG |
 | `MAX_SAVE_DEPTH` | 64 | nested `save` calls |
 | `MAX_LINE_WIDTH` | 1024 | pen width of `draw_line` |
 | `MAX_COORD` | 4,194,304 | magnitude of any coordinate (values beyond are clamped) |
@@ -203,7 +244,7 @@ A path, a font or a text that goes over a cap is refused with an `Err` before th
 A 1024 by 768 surface on one core of a Ryzen 5 4600H: fill 4 ms, a filled circle of radius 380 5 ms, 1,000 small
 paths 22 ms, a thick curved stroke 6 ms, a full-screen three-stop gradient 43 ms (radial 52 ms), 200 small clips by
 path with a gradient fill each 26 ms, a 256 by 256 image scaled to the whole surface 34 ms (bilinear 75 ms), PNG
-encode 210 ms, decode 70 ms, a paragraph of 2,000 characters 10 ms (a 96 pixel title 1.4 ms cold). Details and the plan if a later phase is too
+encode 210 ms, decode 70 ms, JPEG decode 64 ms (baseline 4:2:0) and 87 ms (progressive 4:4:4), a paragraph of 2,000 characters 10 ms (a 96 pixel title 1.4 ms cold). Details and the plan if a later phase is too
 slow: [Benchmarks](docs/BENCHMARKS.md).
 
 ## Developing

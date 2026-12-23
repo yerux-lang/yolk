@@ -1,0 +1,111 @@
+// Deterministic fuzzing of the JPEG reader: valid files with bytes flipped, runs overwritten, header fields set to
+// extremes, blocks copied and the end cut off. A fixed seed and a generator of our own make a failure the same
+// failure every run. A file is either refused or decodes to a surface of the size its header names; nothing may
+// panic, hang or reserve memory beyond its cap.
+import codec_jpeg
+import jpegkit
+import surface
+
+struct Rng { state: Int }
+
+impl Rng {
+  fn next(mut self) -> Int {
+    self.state = (self.state * 1103515245 + 12345) % 2147483648
+    return self.state / 8
+  }
+  fn below(mut self, n: Int) -> Int { return self.next() % n }
+  fn range(mut self, lo: Int, hi: Int) -> Int { return lo + self.below(hi - lo + 1) }
+}
+
+fn mutate(src: view [UInt8], rng: mut Rng) -> List<UInt8> {
+  var out = jpegkit.copy(src)
+  let kind = rng.below(7)
+  if kind == 0 {
+    for _ in 0..rng.range(1, 6) { out.set(rng.below(out.len()), rng.below(256).to_uint8()) }
+  } else if kind == 1 {
+    let at = rng.below(out.len())
+    let v = if rng.below(2) == 0 { 255 } else { 0 }
+    for k in 0..rng.range(1, 24) {
+      if at + k < out.len() { out.set(at + k, v.to_uint8()) }
+    }
+  } else if kind == 2 {
+    // the headers are hit harder than the data
+    let scan = jpegkit.scan_at(src)
+    let span = if scan > 0 { scan + 16 } else { out.len() }
+    for _ in 0..rng.range(1, 4) { out.set(rng.below(if span < out.len() { span } else { out.len() }), rng.below(256).to_uint8()) }
+  } else if kind == 3 {
+    out.truncate(rng.below(out.len()))
+  } else if kind == 4 {
+    let at = rng.below(out.len() - 1)
+    out.set(at, 255u8)
+    out.set(at + 1, 255u8)
+  } else if kind == 5 {
+    let from = rng.below(out.len())
+    let to = rng.below(out.len())
+    for k in 0..rng.range(1, 40) {
+      if from + k < out.len() && to + k < out.len() { out.set(to + k, out.at(from + k)) }
+    }
+  } else {
+    // one bit of the entropy-coded data
+    let scan = jpegkit.scan_at(src)
+    if scan > 0 {
+      let at = scan + rng.below(out.len() - scan)
+      out.set(at, ((out.at(at).to_int() + 1 + rng.below(255)) % 256).to_uint8())
+    }
+  }
+  return out
+}
+
+fn probe(src: view [UInt8], rng: mut Rng, rounds: Int) -> Int {
+  var good = 0
+  for _ in 0..rounds {
+    let m = mutate(src, rng)
+    match codec_jpeg.decode(m) {
+      Ok(s) => {
+        good = good + 1
+        assert(s.width >= 1 && s.height >= 1 && s.pixels.len() == s.width * s.height * 4)
+        // opaque, and the first pixel is readable
+        assert(s.pixels.at(3) == 255u8)
+        let h = codec_jpeg.info(m).unwrap()
+        assert(h.width == s.width && h.height == s.height)
+      }
+      Err(_) => {}
+    }
+    // the header alone never panics either
+    let _ = codec_jpeg.info(m)
+  }
+  return good
+}
+
+fn fuzz_all() {
+  var rng = Rng { state: 20261223 }
+  var total_good = 0
+  var total = 0
+  for name in ["py_420", "py_444", "py_gray", "py_rst", "py_sep", "py_q16", "py_tiny420", "qt_prog", "qt_prog_odd", "qt_prog_gray", "qt_base", "qt_tiny"] {
+    let b = jpegkit.fixture(name)
+    total_good = total_good + probe(b, rng, 150)
+    total = total + 150
+  }
+  // mutation is mostly lethal to a Huffman stream but not always: some files must still decode, and most must not
+  print("{total_good} of {total} mutated files decoded")
+  assert(total_good > 0)
+  assert(total_good < total)
+}
+
+test "mutated JPEG files are refused or decode to a well-formed surface" {
+  fuzz_all()
+}
+
+test "a progressive file with every byte of its first scan changed one at a time" {
+  let b = jpegkit.fixture("qt_prog_gray")
+  let scan = jpegkit.scan_at(b)
+  assert(scan > 0)
+  for at in scan..b.len() {
+    var m = jpegkit.copy(b)
+    m.set(at, ((m.at(at).to_int() + 85) % 256).to_uint8())
+    match codec_jpeg.decode(m) {
+      Ok(s) => { assert(s.width == 37 && s.height == 29) }
+      Err(_) => {}
+    }
+  }
+}

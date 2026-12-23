@@ -1,0 +1,164 @@
+// JPEG: files written by encoders that are not Yolk (tests/fixtures/*.jpg, made by tools/make_jpeg_fixtures.py) are
+// decoded and compared with the pixels another decoder gave for them (tests/fixtures/*.rgb), then the integration with
+// surfaces, canvases and PNG.
+import codec_jpeg
+import codec_png
+import image
+import limits
+import jpegkit
+import surface
+import yolk
+import std.fs
+
+fn names() -> List<String> {
+  var n = List<String>.new()
+  for s in ["qt_base", "qt_prog", "qt_prog_odd", "qt_gray", "qt_prog_gray", "qt_low", "qt_high", "qt_tiny", "py_444", "py_420", "py_422", "py_440", "py_411", "py_gray", "py_rst", "py_rst_sep", "py_sep", "py_q16", "py_rgb", "py_rgb_jfif", "py_tiny420"] {
+    n.push(String.from(s))
+  }
+  return n
+}
+
+// the largest channel difference between a decoded surface and the expected RGB bytes
+fn max_diff(s: view surface.Surface, rgb: view List<UInt8>) -> Int {
+  assert(rgb.len() == s.width * s.height * 3)
+  var worst = 0
+  for i in 0..s.width * s.height {
+    assert(s.pixels.at(i * 4 + 3).to_int() == 255)
+    for k in 0..3 {
+      var d = s.pixels.at(i * 4 + k).to_int() - rgb.at(i * 3 + k).to_int()
+      if d < 0 { d = -d }
+      if d > worst { worst = d }
+    }
+  }
+  return worst
+}
+
+// every fixture decodes to the pixels of the other decoder, byte for byte
+fn case_0() {
+  for name in names() {
+    let s = codec_jpeg.decode(jpegkit.fixture(name)).unwrap()
+    let worst = max_diff(s, jpegkit.expected(name))
+    if worst != 0 { print("{name}: worst channel difference {worst}") }
+    assert(worst == 0)
+  }
+}
+
+// info reads the frame without decoding
+fn case_1() {
+  let a = codec_jpeg.info(jpegkit.fixture("py_420")).unwrap()
+  assert(a.width == 37 && a.height == 29 && a.components == 3 && a.precision == 8 && !a.progressive)
+  let b = codec_jpeg.info(jpegkit.fixture("qt_prog")).unwrap()
+  assert(b.width == 64 && b.height == 48 && b.components == 3 && b.progressive)
+  let g = codec_jpeg.info(jpegkit.fixture("qt_gray")).unwrap()
+  assert(g.components == 1 && !g.progressive)
+  let p = codec_jpeg.info(jpegkit.fixture("qt_prog_gray")).unwrap()
+  assert(p.components == 1 && p.progressive)
+  // the limits of the reader, not those of a surface
+  var big = jpegkit.fixture("py_420")
+  jpegkit.set_size(big, 16384, 4096)
+  let i = codec_jpeg.info(big).unwrap()
+  assert(i.width == 16384 && i.height == 4096)
+}
+
+// gray files give equal channels and color files keep their colors apart
+fn case_2() {
+  let g = codec_jpeg.decode(jpegkit.fixture("qt_gray")).unwrap()
+  for i in 0..g.width * g.height {
+    assert(g.pixels.at(i * 4) == g.pixels.at(i * 4 + 1) && g.pixels.at(i * 4) == g.pixels.at(i * 4 + 2))
+  }
+  let c = codec_jpeg.decode(jpegkit.fixture("py_444")).unwrap()
+  var differs = false
+  for i in 0..c.width * c.height {
+    if c.pixels.at(i * 4) != c.pixels.at(i * 4 + 1) { differs = true }
+  }
+  assert(differs)
+}
+
+// the same file always gives the same bytes
+fn case_3() {
+  for name in ["qt_prog", "py_rst", "py_420"] {
+    let a = codec_jpeg.decode(jpegkit.fixture(name)).unwrap()
+    let b = codec_jpeg.decode(jpegkit.fixture(name)).unwrap()
+    assert(a.pixels.len() == b.pixels.len())
+    assert(yolk.diff(a, b, 0).differing == 0)
+  }
+}
+
+// a baseline and a progressive file of the same picture decode to nearly the same pixels
+fn case_4() {
+  // Qt wrote qt_base and qt_prog from one image at one quality: only the order of the data differs
+  let a = codec_jpeg.decode(jpegkit.fixture("qt_base")).unwrap()
+  let b = codec_jpeg.decode(jpegkit.fixture("qt_prog")).unwrap()
+  assert(a.width == b.width && a.height == b.height)
+  assert(yolk.diff(a, b, 0).differing == 0)
+}
+
+// the facade decodes JPEG and PNG by content
+fn case_5() {
+  let bytes = jpegkit.fixture("py_420")
+  let s = yolk.from_jpeg(bytes).unwrap()
+  assert(s.width == 37 && s.height == 29)
+  let t = yolk.from_image(bytes).unwrap()
+  assert(yolk.diff(s, t, 0).differing == 0)
+  let png = yolk.to_png(s).unwrap()
+  let back = yolk.from_image(png).unwrap()
+  assert(yolk.diff(s, back, 0).differing == 0)
+  let l = yolk.load_jpeg("tests/fixtures/py_420.jpg").unwrap()
+  assert(yolk.diff(s, l, 0).differing == 0)
+  let m = yolk.load_image("tests/fixtures/py_420.jpg").unwrap()
+  assert(yolk.diff(s, m, 0).differing == 0)
+  assert(yolk.jpeg_info(bytes).unwrap().width == 37)
+  assert(yolk.load_jpeg("tests/fixtures/no_such_file.jpg").is_err())
+  assert(yolk.from_image(jpegkit.copy([1, 2, 3])).is_err())
+}
+
+// a decoded JPEG draws like any surface
+fn case_6() {
+  let img = yolk.from_jpeg(jpegkit.fixture("qt_base")).unwrap()
+  var c = yolk.canvas(yolk.new_surface(100, 80).unwrap())
+  c.clear(yolk.rgb(255, 255, 255))
+  c.draw_image(img, 10, 8, yolk.image_paint())
+  let out = c.into_surface()
+  // at scale one drawing an opaque image is an exact copy
+  for y in 0..img.height {
+    for x in 0..img.width {
+      for k in 0..4 {
+        assert(out.pixels.at(((y + 8) * 100 + x + 10) * 4 + k) == img.pixels.at((y * img.width + x) * 4 + k))
+      }
+    }
+  }
+  assert(out.pixels.at(0) == 255u8 && out.pixels.at(((79) * 100 + 99) * 4) == 255u8)
+}
+
+// a decoded JPEG scales and keeps its alpha opaque
+fn case_7() {
+  let img = yolk.from_jpeg(jpegkit.fixture("py_gray")).unwrap()
+  var c = yolk.canvas(yolk.new_surface(120, 90).unwrap())
+  c.draw_image_rect(img, yolk.rect(0, 0, 120, 90), yolk.image_paint().with_sampling(image.Sampling.Bilinear))
+  let s = c.into_surface()
+  for i in 0..120 * 90 { assert(s.pixels.at(i * 4 + 3) == 255u8) }
+}
+
+// the caps of the JPEG reader are the documented ones
+fn case_8() {
+  assert(limits.MAX_JPEG_SIDE == 16384 && limits.MAX_JPEG_PIXELS == 67108864 && limits.MAX_JPEG_SCANS == 256)
+  assert(limits.MAX_JPEG_BYTES == 134217728 && limits.MAX_JPEG_PLANE_BYTES == 134217728)
+  assert(limits.MAX_JPEG_COEFF_BYTES == 268435456)
+  // 16384 by 4096 is exactly the pixel cap
+  assert(limits.MAX_JPEG_SIDE * 4096 == limits.MAX_JPEG_PIXELS)
+}
+
+test "fixtures decode to the pixels of another decoder" {
+  case_0()
+  case_1()
+  case_2()
+  case_3()
+  case_4()
+}
+
+test "integration with surfaces, canvases and PNG" {
+  case_5()
+  case_6()
+  case_7()
+  case_8()
+}

@@ -6,6 +6,7 @@ import yolk.font
 import yolk.glyph
 import yolk.glyphcache
 import yolk.text
+import yolk.codec_jpeg
 import yolk.codec_png
 import yolk.color
 import yolk.geom
@@ -16,6 +17,7 @@ import yolk.paint
 import yolk.path
 import yolk.stroke
 import yolk.surface
+import std.fs
 import std.time
 
 fn ms(from: Int, to: Int) -> Int { return (to - from) / 1000000 }
@@ -267,7 +269,31 @@ fn phase4_bench() {
   print("  10000 requests on a 1 MiB cache, sizes 40 to 109, {small.stats().evictions} evictions  {thrash} ms")
 }
 
+// phase 3b: JPEG decoding of two 1024 by 768 files made by another encoder (run from the bench directory)
+fn jpeg_bench() {
+  for name in ["photo_base", "photo_prog"] {
+    let bytes = fs.read_bytes("data/{name}.jpg").unwrap()
+    let head = codec_jpeg.info(bytes).unwrap()
+    var best = 1000000
+    var worst = 0
+    for _ in 0..5 {
+      let t = time.monotonic_ns()
+      let s = codec_jpeg.decode(bytes).unwrap()
+      let took = ms(t, time.monotonic_ns())
+      if took < best { best = took }
+      if took > worst { worst = took }
+      assert(s.width == head.width)
+    }
+    print("jpeg {name}: {bytes.len()} bytes, {head.width}x{head.height}, decode best {best} ms worst {worst} ms")
+  }
+  let t = time.monotonic_ns()
+  let bytes = fs.read_bytes("data/photo_base.jpg").unwrap()
+  let _ = codec_jpeg.info(bytes).unwrap()
+  print("jpeg info: {us(t, time.monotonic_ns())} us")
+}
+
 fn main() {
+  jpeg_bench()
   phase3_bench()
   phase4_bench()
   paths_bench()

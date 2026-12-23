@@ -1,0 +1,397 @@
+// Negative tests for the JPEG reader: every cap, every malformed header, tables, scans, truncations and restart
+// markers must answer Err (never panic, hang or reserve memory first). The files are valid fixtures with one defect.
+import codec_jpeg
+import jpegkit
+import limits
+import surface
+
+fn says(r: Result<surface.Surface, String>, word: view String) -> Bool {
+  match r {
+    Ok(_) => {
+      print("wanted an error with '{word}', got a surface")
+      return false
+    }
+    Err(e) => {
+      if !e.contains(word) { print("wanted '{word}' in: {e}") }
+      return e.contains(word)
+    }
+  }
+}
+
+fn base() -> List<UInt8> { return jpegkit.fixture("py_420") }
+
+fn sof_at(b: view [UInt8]) -> Int { return jpegkit.find(b, 192, 0) }
+
+// files that are not JPEG, or too short to be one
+fn case_0() {
+  assert(says(codec_jpeg.decode(List<UInt8>.new()), "shorter"))
+  assert(says(codec_jpeg.decode(jpegkit.copy([255])), "shorter"))
+  assert(says(codec_jpeg.decode(jpegkit.copy([255, 216])), "shorter"))
+  assert(says(codec_jpeg.decode(jpegkit.copy([255, 216, 255])), "shorter"))
+  assert(says(codec_jpeg.decode(jpegkit.copy([255, 216, 255, 217])), "frame header"))
+  assert(says(codec_jpeg.decode(jpegkit.copy([137, 80, 78, 71, 13, 10, 26, 10])), "signature"))
+  assert(says(codec_jpeg.decode(jpegkit.copy([0, 0, 0, 0, 0, 0, 0, 0])), "signature"))
+  var b = base()
+  b.set(1, 217u8)
+  assert(says(codec_jpeg.decode(b), "signature"))
+}
+
+// dimensions beyond the caps are refused from the header, before any memory is reserved
+fn case_1() {
+  var b = base()
+  jpegkit.set_size(b, 0, 10)
+  assert(says(codec_jpeg.decode(b), "zero width"))
+  jpegkit.set_size(b, 10, 0)
+  assert(says(codec_jpeg.decode(b), "zero height"))
+  jpegkit.set_size(b, 65535, 65535)
+  assert(says(codec_jpeg.decode(b), "side above"))
+  jpegkit.set_size(b, 16385, 1)
+  assert(says(codec_jpeg.decode(b), "side above"))
+  jpegkit.set_size(b, 1, 16385)
+  assert(says(codec_jpeg.decode(b), "side above"))
+  jpegkit.set_size(b, 16384, 16384)
+  assert(says(codec_jpeg.decode(b), "exceeds"))
+  jpegkit.set_size(b, 16384, 4097)
+  assert(says(codec_jpeg.decode(b), "exceeds"))
+  assert(codec_jpeg.info(b).is_err())
+  jpegkit.set_size(b, 16384, 4096)
+  assert(codec_jpeg.info(b).is_ok())
+  // inside the JPEG caps but not a surface
+  assert(says(codec_jpeg.decode(b), "surface limit"))
+  jpegkit.set_size(b, 8193, 10)
+  assert(says(codec_jpeg.decode(b), "surface limit"))
+  jpegkit.set_size(b, 10, 8193)
+  assert(says(codec_jpeg.decode(b), "surface limit"))
+  jpegkit.set_size(b, 8192, 4097)
+  assert(says(codec_jpeg.decode(b), "surface limit"))
+}
+
+// a small file cannot claim a large image
+fn case_2() {
+  var b = base()
+  jpegkit.set_size(b, 8192, 4096)
+  assert(says(codec_jpeg.decode(b), "too small"))
+  jpegkit.set_size(b, 2000, 2000)
+  assert(says(codec_jpeg.decode(b), "too small"))
+  var p = jpegkit.fixture("qt_prog_odd")
+  jpegkit.set_size(p, 8000, 4000)
+  assert(says(codec_jpeg.decode(p), "too small"))
+}
+
+// a wrong frame header
+fn case_3() {
+  let at = sof_at(base())
+  assert(at > 0)
+  var b = base()
+  b.set(at + 4, 12u8)
+  assert(says(codec_jpeg.decode(b), "precision"))
+  b = base()
+  b.set(at + 9, 4u8)
+  assert(says(codec_jpeg.decode(b), "CMYK"))
+  b = base()
+  b.set(at + 9, 2u8)
+  assert(says(codec_jpeg.decode(b), "components"))
+  b = base()
+  b.set(at + 9, 0u8)
+  assert(says(codec_jpeg.decode(b), "components"))
+  b = base()
+  b.set(at + 11, 0u8)
+  assert(says(codec_jpeg.decode(b), "sampling"))
+  b = base()
+  b.set(at + 11, 85u8)
+  assert(says(codec_jpeg.decode(b), "sampling"))
+  b = base()
+  b.set(at + 12, 4u8)
+  assert(says(codec_jpeg.decode(b), "quantization"))
+  b = base()
+  b.set(at + 13, b.at(at + 10))
+  assert(says(codec_jpeg.decode(b), "same identifier"))
+  b = base()
+  jpegkit.set16(b, at + 2, 20)
+  assert(says(codec_jpeg.decode(b), "length"))
+  b = base()
+  jpegkit.set16(b, at + 2, 5)
+  assert(says(codec_jpeg.decode(b), "too short"))
+  b = base()
+  jpegkit.set16(b, at + 2, 60000)
+  assert(says(codec_jpeg.decode(b), "past the end"))
+  b = base()
+  jpegkit.set16(b, at + 2, 0)
+  assert(says(codec_jpeg.decode(b), "past the end") || says(codec_jpeg.decode(b), "segment"))
+}
+
+// processes the reader does not do are named
+fn case_4() {
+  for m in [195, 197, 198, 199, 201, 202, 203, 205, 206, 207] {
+    var b = base()
+    b.set(sof_at(b) + 1, m.to_uint8())
+    assert(says(codec_jpeg.decode(b), "unsupported JPEG process"))
+  }
+  var d = base()
+  d.set(sof_at(d) + 1, 220u8)
+  assert(says(codec_jpeg.decode(d), "unsupported"))
+  d = base()
+  d.set(sof_at(d) + 1, 200u8)
+  assert(says(codec_jpeg.decode(d), "unsupported"))
+}
+
+// a second frame header, or a scan before any frame
+fn case_5() {
+  let b = base()
+  let at = sof_at(b)
+  let len = jpegkit.get16(b, at + 2)
+  var seg = List<UInt8>.new()
+  for i in 0..len + 2 { seg.push(b.at(at + i)) }
+  let twice = jpegkit.insert(b, at, seg)
+  assert(says(codec_jpeg.decode(twice), "second frame"))
+  let none = jpegkit.cut(b, at, len + 2)
+  assert(says(codec_jpeg.decode(none), "frame header"))
+  assert(codec_jpeg.info(none).is_err())
+  // a second start-of-image marker
+  let soi = jpegkit.insert(b, 2, jpegkit.copy([255, 216]))
+  assert(says(codec_jpeg.decode(soi), "second start-of-image"))
+}
+
+// broken quantization tables
+fn case_6() {
+  var b = base()
+  let q = jpegkit.find(b, 219, 0)
+  assert(q > 0)
+  b.set(q + 4, 32u8)
+  assert(says(codec_jpeg.decode(b), "precision"))
+  b = base()
+  b.set(q + 4, 4u8)
+  assert(says(codec_jpeg.decode(b), "number above 3"))
+  b = base()
+  jpegkit.set16(b, q + 2, 40)
+  assert(says(codec_jpeg.decode(b), "past"))
+  b = base()
+  jpegkit.blank_out(b, 219)
+  assert(says(codec_jpeg.decode(b), "undefined quantization"))
+}
+
+// broken Huffman tables
+fn case_7() {
+  var b = base()
+  let h = jpegkit.find(b, 196, 0)
+  assert(h > 0)
+  // twelve codes of length one
+  b.set(h + 5, 12u8)
+  for i in 1..16 { b.set(h + 5 + i, 0u8) }
+  assert(says(codec_jpeg.decode(b), "over-subscribed"))
+  b = base()
+  // more than 256 symbols
+  b.set(h + 5 + 14, 255u8)
+  b.set(h + 5 + 15, 255u8)
+  assert(says(codec_jpeg.decode(b), "256 symbols"))
+  b = base()
+  b.set(h + 4, 34u8)
+  assert(says(codec_jpeg.decode(b), "class or number"))
+  b = base()
+  b.set(h + 4, 4u8)
+  assert(says(codec_jpeg.decode(b), "class or number"))
+  b = base()
+  jpegkit.set16(b, h + 2, 20)
+  assert(says(codec_jpeg.decode(b), "past"))
+  b = base()
+  jpegkit.set16(b, h + 2, 8)
+  assert(says(codec_jpeg.decode(b), "past"))
+  b = base()
+  jpegkit.blank_out(b, 196)
+  assert(says(codec_jpeg.decode(b), "undefined"))
+  // a complete but wrong code: every symbol 16 bits long, so most of the data is no code
+  b = base()
+  for i in 0..15 { b.set(h + 5 + i, 0u8) }
+  b.set(h + 5 + 15, 12u8)
+  assert(says(codec_jpeg.decode(b), "Huffman code"))
+}
+
+// a broken scan header
+fn case_8() {
+  let s = jpegkit.scan_at(base())
+  assert(s > 0)
+  var b = base()
+  b.set(s + 4, 9u8)
+  assert(says(codec_jpeg.decode(b), "component"))
+  b = base()
+  b.set(s + 4, 0u8)
+  assert(says(codec_jpeg.decode(b), "components"))
+  b = base()
+  b.set(s + 4, 5u8)
+  assert(says(codec_jpeg.decode(b), "components"))
+  b = base()
+  b.set(s + 6, 4u8)
+  assert(says(codec_jpeg.decode(b), "table number"))
+  b = base()
+  b.set(s + 7, b.at(s + 5))
+  assert(says(codec_jpeg.decode(b), "twice"))
+  b = base()
+  b.set(s + 4 + 1 + 6 + 1, 62u8)
+  assert(says(codec_jpeg.decode(b), "sequential scan"))
+  b = base()
+  jpegkit.set16(b, s + 2, 9)
+  assert(says(codec_jpeg.decode(b), "length"))
+  b = base()
+  b.set(s + 4 + 1 + 6, 1u8)
+  assert(says(codec_jpeg.decode(b), "sequential scan"))
+}
+
+// progressive scans with an impossible band
+fn case_9() {
+  let p = jpegkit.fixture("qt_prog")
+  var at = jpegkit.scan_at(p)
+  assert(at > 0)
+  // the first scan is the DC of all components: Ss 0, Se 0
+  let ns = p.at(at + 4).to_int()
+  assert(ns == 3)
+  let band = at + 5 + ns * 2
+  var b = jpegkit.copy(p)
+  b.set(band + 1, 5u8)
+  assert(says(codec_jpeg.decode(b), "DC and AC"))
+  b = jpegkit.copy(p)
+  b.set(band, 9u8)
+  b.set(band + 1, 3u8)
+  assert(says(codec_jpeg.decode(b), "spectral"))
+  b = jpegkit.copy(p)
+  b.set(band + 1, 64u8)
+  assert(says(codec_jpeg.decode(b), "spectral") || says(codec_jpeg.decode(b), "DC and AC"))
+  b = jpegkit.copy(p)
+  b.set(band + 2, 255u8)
+  assert(says(codec_jpeg.decode(b), "approximation"))
+  b = jpegkit.copy(p)
+  b.set(band + 2, 49u8)
+  assert(says(codec_jpeg.decode(b), "approximation"))
+}
+
+// restart markers that are missing or out of order
+fn case_10() {
+  let b = jpegkit.fixture("py_rst")
+  // the first restart marker of the data
+  var at = jpegkit.scan_at(b)
+  var i = at + 2 + jpegkit.get16(b, at + 2)
+  while !(b.at(i) == 255u8 && b.at(i + 1) == 208u8) { i = i + 1 }
+  var w = jpegkit.copy(b)
+  w.set(i + 1, 209u8)
+  assert(says(codec_jpeg.decode(w), "restart marker"))
+  w = jpegkit.cut(b, i, 2)
+  assert(codec_jpeg.decode(w).is_err())
+  // the interval is dropped: the markers appear where data is expected
+  w = jpegkit.copy(b)
+  jpegkit.blank_out(w, 221)
+  assert(codec_jpeg.decode(w).is_err())
+  // an interval that is too long for the markers present
+  w = jpegkit.copy(b)
+  jpegkit.set16(w, jpegkit.find(w, 221, 0) + 4, 7)
+  assert(codec_jpeg.decode(w).is_err())
+  w = jpegkit.copy(b)
+  jpegkit.set16(w, jpegkit.find(w, 221, 0) + 2, 5)
+  assert(says(codec_jpeg.decode(w), "restart interval"))
+}
+
+// too many scans
+fn case_11() {
+  let b = jpegkit.fixture("py_420")
+  let s = jpegkit.scan_at(b)
+  // the whole scan, with its data, up to the end marker
+  var scan = List<UInt8>.new()
+  for i in s..b.len() - 2 { scan.push(b.at(i)) }
+  var w = jpegkit.copy(b)
+  w = jpegkit.cut(w, b.len() - 2, 2)
+  for _ in 0..limits.MAX_JPEG_SCANS { for k in 0..scan.len() { w.push(scan.at(k)) } }
+  w.push(255u8)
+  w.push(217u8)
+  assert(says(codec_jpeg.decode(w), "scans"))
+}
+
+// every truncation of a baseline file is an error before the last bytes
+fn case_12() {
+  for name in ["py_420", "qt_gray", "py_rst", "py_sep", "py_q16"] {
+    let b = jpegkit.fixture(name)
+    for n in 0..b.len() - 4 {
+      let t = jpegkit.cut(b, n, b.len() - n)
+      match codec_jpeg.decode(t) {
+        Ok(_) => {
+          print("{name}: cut at {n} of {b.len()} decoded")
+          assert(false)
+        }
+        Err(_) => {}
+      }
+    }
+  }
+}
+
+// every truncation of a progressive file is an error or a picture of the same size
+fn case_13() {
+  for name in ["qt_prog_odd", "qt_prog_gray"] {
+    let b = jpegkit.fixture(name)
+    let want = codec_jpeg.decode(b).unwrap()
+    var good = 0
+    for n in 0..b.len() {
+      let t = jpegkit.cut(b, n, b.len() - n)
+      match codec_jpeg.decode(t) {
+        Ok(s) => {
+          good = good + 1
+          assert(s.width == want.width && s.height == want.height && s.pixels.len() == want.pixels.len())
+        }
+        Err(_) => {}
+      }
+    }
+    // cuts inside the headers and the first scan fail, so only whole later scans can give a (coarser) picture
+    assert(good < b.len() / 2)
+  }
+}
+
+// data in the wrong place: nothing after the end marker matters, junk before a marker is skipped
+fn case_14() {
+  var b = base()
+  b.push(1u8)
+  b.push(2u8)
+  assert(codec_jpeg.decode(b).is_ok())
+  let a = jpegkit.insert(base(), 2, jpegkit.copy([1, 2, 3, 255, 255, 255]))
+  assert(codec_jpeg.decode(a).is_ok())
+}
+
+// a comment, an application segment and an unknown Adobe segment are skipped
+fn case_15() {
+  let c = jpegkit.insert(base(), 2, jpegkit.copy([255, 254, 0, 5, 65, 66, 67]))
+  assert(codec_jpeg.decode(c).is_ok())
+  let d = jpegkit.insert(base(), 2, jpegkit.copy([255, 225, 0, 4, 1, 2]))
+  assert(codec_jpeg.decode(d).is_ok())
+  let e = jpegkit.insert(base(), 2, jpegkit.copy([255, 238, 0, 4, 1, 2]))
+  assert(codec_jpeg.decode(e).is_ok())
+}
+
+// a file that does not exist, or is a directory
+fn case_16() {
+  assert(codec_jpeg.load("tests/fixtures/none.jpg").is_err())
+  assert(codec_jpeg.load("tests/fixtures").is_err())
+}
+
+test "headers, dimensions and caps" {
+  case_0()
+  case_1()
+  case_2()
+  case_3()
+  case_4()
+  case_5()
+}
+
+test "tables, scans and restart markers" {
+  case_6()
+  case_7()
+  case_8()
+  case_9()
+  case_10()
+  case_11()
+}
+
+test "truncations" {
+  case_12()
+  case_13()
+}
+
+test "harmless extras" {
+  case_14()
+  case_15()
+  case_16()
+}
