@@ -9,16 +9,16 @@ Yerux 3.2.7 or newer. New here? Read [Getting started](docs/getting-started.md);
 [Design](docs/DESIGN.md).
 
 [API](docs/API.txt) · [Stability](docs/STABILITY.md) · [Benchmarks](docs/BENCHMARKS.md) · [Testing](docs/testing.md) ·
-[Security](SECURITY.md) · [Changelog](CHANGELOG.md)
+[Coverage](docs/COVERAGE.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
 
-Status: **0.1.0 released, phase 4 of 5 and phase 3b in the working tree (see the [changelog](CHANGELOG.md)).** Surfaces, colors,
+Status: **0.2.0 (phases 1 to 4 and 3b, plus dashes and more blend modes; see the [changelog](CHANGELOG.md)).** Surfaces, colors,
 rectangles, lines, clipping by rectangle and by path, PNG reading and writing, JPEG reading (baseline and progressive),
 anti-aliased paths with curves, fills and strokes, linear and radial gradients, scaled and transformed images, soft
 shadows and text in TrueType fonts work and are tested. The window of Yonder (phase 5) comes next (see the table below).
 
 ```toml
 [dependencies]
-yolk = { git = "https://github.com/yerux-lang/yolk.git", tag = "v0.1.0" }
+yolk = { git = "https://github.com/yerux-lang/yolk.git", tag = "v0.2.0" }
 ```
 
 ```yerux
@@ -52,6 +52,8 @@ Path coordinates are 24.8 fixed point (256 units to a pixel), so curves and edge
   one pass per row, with no supersampling. Shapes with a flat color fill, so each pixel is blended once.
 - **Strokes**: `Canvas.stroke_path` with any width from a fraction of a pixel to 1024, miter, bevel and round joins
   (with a miter limit), butt, square and round caps, closed and open contours, and dots for zero-length contours.
+- **Dashes**: `Canvas.stroke_path_dashed` cuts a path into the dashes of a pattern (24.8 lengths, any phase, an odd pattern
+  is read twice); each dash gets the caps of the stroke and keeps its joins across corners. Patterns, dashes and steps are capped.
 - **Gradients**: `linear_gradient` and `radial_gradient` with up to 64 color stops, clamp, repeat or mirror beyond the
   ends, colors interpolated premultiplied through a table of 256 entries. `shaded(shader)` (or `Paint.with_shader`)
   makes a paint that fills rectangles, lines, paths, strokes and ovals with it; the blend mode still applies.
@@ -71,7 +73,7 @@ Path coordinates are 24.8 fixed point (256 units to a pixel), so curves and edge
   clip and clip masks. `measure_text` gives the size without drawing. A text of 2,000 characters takes about 10 ms.
 - **JPEG**: `from_jpeg`, `load_jpeg` and `codec_jpeg.decode` read baseline, extended sequential and progressive Huffman
   JPEG into an opaque `Surface`, which every image call then draws. See [JPEG](#jpeg) for exactly what is covered.
-- **Blending**: source-over, source, clear, destination-in and destination-out, with exact rounded division by 255.
+- **Blending**: 17 modes (source-over, source, clear, destination, the in, out, atop and over pairs, xor, plus, multiply, screen, darken, lighten), with exact rounded division by 255.
   Blending is done directly on sRGB values; there is no color management.
 - **Numbers**: `Int` throughout. Pixel coordinates are whole pixels; points use 24.8 fixed point and matrices use
   16.16 (`geom`). Every coordinate is clamped to plus or minus 4,194,304 pixels before arithmetic, so no call can
@@ -140,10 +142,10 @@ The reference is the mature, full-featured 2D engine this project is sized again
 | Paths: lines, quadratic and cubic curves | yes | 2 |
 | Anti-aliased coverage, non-zero and even-odd fills | yes, exact area coverage (see the limits of the method in [Design](docs/DESIGN.md)) | 2 |
 | Stroking with joins and caps | yes: miter, bevel, round; butt, square, round | 2 |
-| Dashes and path effects | no | later |
+| Dashes and path effects | dashes yes (`Canvas.stroke_path_dashed`); other path effects no | 5 |
 | Rounded rectangles, circles and ovals | yes | 2 |
 | Clip by path or by mask | yes: anti-aliased path clips, intersected, capped in memory (an arbitrary mask given by the caller: no) | 3 |
-| Blend modes | 5 of the Porter-Duff set; no others (the plan adds only those Yonder uses, and it uses none yet) | 1 |
+| Blend modes | 17: all of Porter-Duff, plus, multiply, screen, darken, lighten; overlay, light, dodge, burn, difference and the non-separable modes: no | 1, 5 |
 | Linear and radial gradients | yes, with repeat and mirror; conic and two-point gradients: no | 3 |
 | Image drawing and sampling (nearest, bilinear) | yes, with affine transforms; no mipmaps or cubic filters, transformed edges are not anti-aliased | 3 |
 | Blur and drop shadow | yes: three-pass box blur and a shadow helper | 3 |
@@ -235,6 +237,9 @@ All in `limits.yx`, all checked before memory is reserved.
 | `MIN_GLYPH_CACHE_BYTES`, `MAX_GLYPH_CACHE_BYTES` | 1,052,672 and 16,777,216 | bytes a glyph cache may be made to hold |
 | `MAX_TEXT_BYTES` | 1,048,576 | bytes of one text |
 | `MAX_TEXT_LINES` | 16,384 | lines of one text |
+| `MAX_DASH_ENTRIES` | 32 | entries of a dash pattern |
+| `MAX_DASH_PIECES` | 100,000 | dashes of one dashed stroke |
+| `MAX_DASH_STEPS` | 1,000,000 | steps along a dash pattern in one dashed stroke |
 
 The inflated size of a PNG must equal what its header promises, so a decompression bomb stops at that size.
 A path, a font or a text that goes over a cap is refused with an `Err` before the memory for it is reserved; coordinates are clamped, not refused.

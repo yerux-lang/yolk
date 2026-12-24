@@ -1,0 +1,144 @@
+// Negative tests and fuzzing for dashes: every bad pattern is an Err, absurd paths and patterns end in an Err or a
+// valid drawing, never a hang, a panic or an overflow.
+import blend
+import dash
+import limits
+import path
+import stroke
+import yolk
+
+fn px(n: Int) -> Int { return n * 256 }
+
+fn l1(a: Int) -> List<Int> {
+  var l = List<Int>.new()
+  l.push(a)
+  return l
+}
+
+fn l2(a: Int, b: Int) -> List<Int> {
+  var l = List<Int>.new()
+  l.push(a)
+  l.push(b)
+  return l
+}
+
+fn l4(a: Int, b: Int, c: Int, d: Int) -> List<Int> {
+  var l = List<Int>.new()
+  l.push(a)
+  l.push(b)
+  l.push(c)
+  l.push(d)
+  return l
+}
+
+fn blank() -> yolk.Canvas { return yolk.canvas(yolk.new_surface(32, 32).unwrap()) }
+
+fn line(x1: Int) -> path.Path {
+  var b = path.builder()
+  b.move_to(0, 0)
+  b.line_to(x1, px(8))
+  return b.finish().unwrap()
+}
+
+fn expect_err(r: Result<Int, String>, word: view String) {
+  match r {
+    Ok(n) => { assert(false) }
+    Err(e) => {
+      if !e.contains(word) { print("wanted '{word}' in: {e}") }
+      assert(e.contains(word))
+    }
+  }
+}
+
+fn untouched(s: view yolk.Surface) -> Bool {
+  for i in 0..s.pixels.len() { if s.pixels.at(i).to_int() != 0 { return false } }
+  return true
+}
+
+test "bad dash patterns are refused and draw nothing" {
+  var c = blank()
+  let st = stroke.stroke(3)
+  let p = yolk.paint(yolk.black())
+  expect_err(c.stroke_path_dashed(line(px(30)), p, st, List<Int>.new(), 0), "empty")
+  expect_err(c.stroke_path_dashed(line(px(30)), p, st, l2(px(1), 0 - 1), 0), "negative")
+  expect_err(c.stroke_path_dashed(line(px(30)), p, st, l2(0, 0), 0), "zero")
+  var long = List<Int>.new()
+  for _ in 0..limits.MAX_DASH_ENTRIES + 1 { long.push(px(1)) }
+  expect_err(c.stroke_path_dashed(line(px(30)), p, st, long, 0), "entries")
+  assert(untouched(c.into_surface()))
+}
+
+test "too many dashes are refused before they are made" {
+  var c = blank()
+  let st = stroke.stroke(1)
+  expect_err(c.stroke_path_dashed(line(px(4000000)), yolk.paint(yolk.black()), st, l2(1, 1), 0), "dashes")
+  expect_err(c.stroke_path_dashed(line(px(4000000)), yolk.paint(yolk.black()), st, l2(0, 1), 0), "dashes")
+  assert(untouched(c.into_surface()))
+}
+
+test "extreme phases, entries and coordinates are safe" {
+  var c = blank()
+  let st = stroke.stroke(2).with_cap(stroke.Cap.Round)
+  let p = yolk.paint(yolk.black())
+  let big = 9223372036854775807
+  let _ = c.stroke_path_dashed(line(px(30)), p, st, l2(px(3), px(3)), big)
+  let _ = c.stroke_path_dashed(line(px(30)), p, st, l2(px(3), px(3)), 0 - big)
+  let _ = c.stroke_path_dashed(line(px(30)), p, st, l2(big, big), big)
+  let _ = c.stroke_path_dashed(line(px(30)), p, st, l2(big, 1), 7)
+  var b = path.builder()
+  b.move_to(0 - big, 0 - big)
+  b.line_to(big, big)
+  let diag = b.finish().unwrap()
+  let _ = c.stroke_path_dashed(diag, p, st, l2(px(100000), px(100000)), 0)
+  let _ = c.stroke_path_dashed(diag, p, st, l2(px(1), px(1)), 0)
+}
+
+struct Rng { state: Int }
+
+impl Rng {
+  fn next(mut self) -> Int {
+    self.state = (self.state * 1103515245 + 12345) % 2147483648
+    return self.state / 8
+  }
+  fn below(mut self, n: Int) -> Int { return self.next() % n }
+}
+
+fn valid(s: view yolk.Surface) -> Bool {
+  for i in 0..s.width * s.height {
+    let a = s.pixels.at(i * 4 + 3).to_int()
+    for k in 0..3 { if s.pixels.at(i * 4 + k).to_int() > a { return false } }
+  }
+  return true
+}
+
+test "random dashed strokes and random modes keep the surface valid" {
+  var rng = Rng { state: 20261224 }
+  var c = blank()
+  for _ in 0..300 {
+    var b = path.builder()
+    b.move_to(rng.below(40 * 256), rng.below(40 * 256))
+    for _ in 0..rng.below(6) + 1 {
+      if rng.below(3) == 0 {
+        b.quad_to(rng.below(40 * 256), rng.below(40 * 256), rng.below(40 * 256), rng.below(40 * 256))
+      } else {
+        b.line_to(rng.below(40 * 256), rng.below(40 * 256))
+      }
+    }
+    if rng.below(2) == 0 { b.close() }
+    var pat = List<Int>.new()
+    for _ in 0..rng.below(5) + 1 { pat.push(rng.below(12 * 256)) }
+    var pa = yolk.paint(yolk.rgba(rng.below(256), rng.below(256), rng.below(256), rng.below(256)))
+    let k = rng.below(17)
+    if k >= 5 {
+      let ms = [
+        blend.BlendMode.Dst, blend.BlendMode.DstOver, blend.BlendMode.SrcIn, blend.BlendMode.SrcOut, blend.BlendMode.SrcAtop,
+        blend.BlendMode.DstAtop, blend.BlendMode.Xor, blend.BlendMode.Plus, blend.BlendMode.Multiply, blend.BlendMode.Screen,
+        blend.BlendMode.Darken, blend.BlendMode.Lighten,
+      ]
+      pa = pa.with_blend(ms[k - 5])
+    }
+    let st = stroke.stroke(rng.below(6) + 1).with_cap(stroke.Cap.Round)
+    let _ = c.stroke_path_dashed(b.finish().unwrap(), pa, st, pat, rng.below(30 * 256) - 15 * 256)
+  }
+  assert(valid(c.into_surface()))
+}

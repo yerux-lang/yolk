@@ -3,6 +3,7 @@
 import pathscenes
 import scenes
 import scenes3
+import scenes5
 import textscenes
 
 test "golden solid" { scenes.check_golden("solid", scenes.scene_solid()) }
@@ -88,3 +89,11 @@ test "golden t4 path stroke" { scenes.check_golden("t4_path_stroke", textscenes.
 test "golden t4 large glyph" { scenes.check_golden("t4_large_glyph", textscenes.scene_large_glyph()) }
 test "golden t4 over gradient" { scenes.check_golden("t4_over_gradient", textscenes.scene_over_gradient()) }
 test "golden t4 small" { scenes.check_golden("t4_small", textscenes.scene_small()) }
+
+test "golden p5 blend extra" { scenes.check_golden("p5_blend_extra", scenes5.scene_blend_extra()) }
+test "golden p5 blend extra aa" { scenes.check_golden("p5_blend_extra_aa", scenes5.scene_blend_extra_aa()) }
+test "golden p5 dash caps" { scenes.check_golden("p5_dash_caps", scenes5.scene_dash_caps()) }
+test "golden p5 dash phase" { scenes.check_golden("p5_dash_phase", scenes5.scene_dash_phase()) }
+test "golden p5 dash closed" { scenes.check_golden("p5_dash_closed", scenes5.scene_dash_closed()) }
+test "golden p5 dash curve" { scenes.check_golden("p5_dash_curve", scenes5.scene_dash_curve()) }
+test "golden p5 dash dots" { scenes.check_golden("p5_dash_dots", scenes5.scene_dash_dots()) }

@@ -14,11 +14,87 @@ pub enum BlendMode {
   DstIn,
   /// The destination keeps only what the source alpha does not cover: `d * (1 - sa)`.
   DstOut,
+  /// The destination stays as it is.
+  Dst,
+  /// The destination covers the source: `d + s * (1 - da)`.
+  DstOver,
+  /// The source keeps only what the destination alpha covers: `s * da`.
+  SrcIn,
+  /// The source keeps only what the destination alpha does not cover: `s * (1 - da)`.
+  SrcOut,
+  /// The source over the destination, but only where the destination is: `s * da + d * (1 - sa)`.
+  SrcAtop,
+  /// The destination over the source, but only where the source is: `d * sa + s * (1 - da)`.
+  DstAtop,
+  /// Each one shows where the other is not: `s * (1 - da) + d * (1 - sa)`.
+  Xor,
+  /// The sum of both, limited to 255: `s + d`.
+  Plus,
+  /// Darkens: `s * d + s * (1 - da) + d * (1 - sa)`.
+  Multiply,
+  /// Lightens: `s + d - s * d`.
+  Screen,
+  /// The darker of the two colors: `s + d - max(s * da, d * sa)`.
+  Darken,
+  /// The lighter of the two colors: `s + d - min(s * da, d * sa)`.
+  Lighten,
 }
 
-/// One premultiplied channel of the result: `s` is the source channel, `sa` the source alpha and `d` the
-/// destination channel, all in 0..=255.
+/// True for the modes added after the first five (every mode but source-over, source, clear, destination-in and
+/// destination-out). Their color channels can be one above the result alpha through rounding, so `surface` clamps them.
+pub fn is_extended(mode: BlendMode) -> Bool {
+  match mode {
+    SrcOver => { return false }
+    Src => { return false }
+    Clear => { return false }
+    DstIn => { return false }
+    DstOut => { return false }
+    _ => { return true }
+  }
+}
+
+/// One premultiplied channel of the result of the first five modes: `s` is the source channel, `sa` the source alpha
+/// and `d` the destination channel, all in 0..=255. The other modes need the destination alpha too: use
+/// `blend_channel_full`, which gives these same values for the first five.
 pub fn blend_channel(mode: BlendMode, s: Int, sa: Int, d: Int) -> Int {
+  return blend_channel_full(mode, s, sa, d, 255)
+}
+
+fn clamp255(v: Int) -> Int {
+  if v > 255 { return 255 }
+  if v < 0 { return 0 }
+  return v
+}
+
+/// One premultiplied channel of the result of any mode: `s` and `d` are the source and destination channels, `sa`
+/// and `da` their alphas, all in 0..=255. Calling it with the alpha channels themselves (`s = sa`, `d = da`) gives
+/// the alpha of the result, which is `sa + da - sa * da` for every mode that keeps both shapes.
+pub fn blend_channel_full(mode: BlendMode, s: Int, sa: Int, d: Int, da: Int) -> Int {
+  match mode {
+    Dst => { return d }
+    DstOver => { return clamp255(d + color.div255(s * (255 - da))) }
+    SrcIn => { return color.div255(s * da) }
+    SrcOut => { return color.div255(s * (255 - da)) }
+    SrcAtop => { return clamp255(color.div255(s * da) + color.div255(d * (255 - sa))) }
+    DstAtop => { return clamp255(color.div255(d * sa) + color.div255(s * (255 - da))) }
+    Xor => { return clamp255(color.div255(s * (255 - da)) + color.div255(d * (255 - sa))) }
+    Plus => { return clamp255(s + d) }
+    Multiply => {
+      return clamp255(color.div255(s * d) + color.div255(s * (255 - da)) + color.div255(d * (255 - sa)))
+    }
+    Screen => { return clamp255(s + d - color.div255(s * d)) }
+    Darken => {
+      let a = s * da
+      let b = d * sa
+      return clamp255(s + d - color.div255(if a > b { a } else { b }))
+    }
+    Lighten => {
+      let a = s * da
+      let b = d * sa
+      return clamp255(s + d - color.div255(if a < b { a } else { b }))
+    }
+    _ => { }
+  }
   match mode {
     SrcOver => {
       let v = s + color.div255(d * (255 - sa))
@@ -29,5 +105,6 @@ pub fn blend_channel(mode: BlendMode, s: Int, sa: Int, d: Int) -> Int {
     Clear => { return 0 }
     DstIn => { return color.div255(d * sa) }
     DstOut => { return color.div255(d * (255 - sa)) }
+    _ => { return d }
   }
 }

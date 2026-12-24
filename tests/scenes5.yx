@@ -1,0 +1,123 @@
+// The scenes of the phase 5 goldens (tests/golden/p5_*.png): the extra blend modes and dashed strokes.
+import blend
+import path
+import stroke
+import yolk
+
+fn px(n: Int) -> Int { return n * 256 }
+
+fn l1(a: Int) -> List<Int> {
+  var l = List<Int>.new()
+  l.push(a)
+  return l
+}
+
+fn l2(a: Int, b: Int) -> List<Int> {
+  var l = List<Int>.new()
+  l.push(a)
+  l.push(b)
+  return l
+}
+
+fn l4(a: Int, b: Int, c: Int, d: Int) -> List<Int> {
+  var l = List<Int>.new()
+  l.push(a)
+  l.push(b)
+  l.push(c)
+  l.push(d)
+  return l
+}
+
+fn fresh(w: Int, h: Int) -> yolk.Canvas {
+  var c = yolk.canvas(yolk.new_surface(w, h).unwrap())
+  c.clear(yolk.white())
+  return c
+}
+
+fn ink(r: Int, g: Int, b: Int) -> yolk.Paint { return yolk.paint(yolk.rgb(r, g, b)) }
+
+fn modes() -> List<blend.BlendMode> {
+  let a = [
+    blend.BlendMode.Dst, blend.BlendMode.DstOver, blend.BlendMode.SrcIn, blend.BlendMode.SrcOut,
+    blend.BlendMode.SrcAtop, blend.BlendMode.DstAtop, blend.BlendMode.Xor, blend.BlendMode.Plus,
+    blend.BlendMode.Multiply, blend.BlendMode.Screen, blend.BlendMode.Darken, blend.BlendMode.Lighten,
+  ]
+  var l = List<blend.BlendMode>.new()
+  for i in 0..12 { l.push(a[i]) }
+  return l
+}
+
+pub fn scene_blend_extra() -> yolk.Surface {
+  var c = fresh(152, 32)
+  let ms = modes()
+  for i in 0..12 {
+    let x = i * 12 + 4
+    c.draw_rect(yolk.rect(x, 2, x + 10, 30), yolk.paint(yolk.rgba(30, 160, 60, 200)))
+    c.draw_rect(yolk.rect(x - 2, 8, x + 12, 24), yolk.paint(yolk.rgba(200, 40, 40, 140)).with_blend(ms[i]))
+  }
+  return c.into_surface()
+}
+
+pub fn scene_blend_extra_aa() -> yolk.Surface {
+  var c = fresh(152, 40)
+  let ms = modes()
+  for i in 0..12 {
+    let x = px(i * 12 + 10)
+    let _ = c.fill_circle(x, px(14), px(6) + 40, yolk.paint(yolk.rgb(40, 120, 200)))
+    let _ = c.fill_circle(x + 700, px(20) + 90, px(6), yolk.paint(yolk.rgba(230, 150, 20, 190)).with_blend(ms[i]))
+  }
+  return c.into_surface()
+}
+
+fn line_path() -> path.Path {
+  var b = path.builder()
+  b.move_to(px(6), px(10))
+  b.line_to(px(120), px(10))
+  return b.finish().unwrap()
+}
+
+pub fn scene_dash_caps() -> yolk.Surface {
+  var c = fresh(128, 64)
+  let caps = [stroke.Cap.Butt, stroke.Cap.Square, stroke.Cap.Round]
+  for i in 0..3 {
+    var b = path.builder()
+    b.move_to(px(6), px(12 + i * 18))
+    b.line_to(px(120), px(12 + i * 18))
+    let st = stroke.stroke(8).with_cap(caps[i])
+    assert(c.stroke_path_dashed(b.finish().unwrap(), ink(30, 30, 120), st, l2(px(14), px(10)), 0).is_ok())
+  }
+  return c.into_surface()
+}
+
+pub fn scene_dash_phase() -> yolk.Surface {
+  var c = fresh(128, 48)
+  for i in 0..4 {
+    var b = path.builder()
+    b.move_to(px(6), px(8 + i * 11))
+    b.line_to(px(120), px(8 + i * 11))
+    assert(c.stroke_path_dashed(b.finish().unwrap(), ink(120, 30, 30), stroke.stroke(5), l2(px(12), px(8)), px(i * 5) + 77).is_ok())
+  }
+  return c.into_surface()
+}
+
+pub fn scene_dash_closed() -> yolk.Surface {
+  var c = fresh(96, 64)
+  let p = path.rect_path_fixed(px(10), px(10), px(86), px(54))
+  let st = stroke.stroke(6).with_join(stroke.Join.Miter)
+  assert(c.stroke_path_dashed(p, ink(20, 110, 70), st, l2(px(18), px(9)), 0).is_ok())
+  return c.into_surface()
+}
+
+pub fn scene_dash_curve() -> yolk.Surface {
+  var c = fresh(96, 64)
+  let st = stroke.stroke(5).with_cap(stroke.Cap.Round).with_join(stroke.Join.Round)
+  assert(c.stroke_path_dashed(path.circle_path_fixed(px(48), px(32), px(24)), yolk.paint(yolk.rgba(160, 40, 140, 230)), st, l4(px(10), px(7), px(2), px(7)), 0).is_ok())
+  return c.into_surface()
+}
+
+pub fn scene_dash_dots() -> yolk.Surface {
+  var c = fresh(128, 24)
+  let st = stroke.stroke(8).with_cap(stroke.Cap.Round)
+  assert(c.stroke_path_dashed(line_path(), ink(10, 10, 10), st, l2(0, px(12)), 0).is_ok())
+  return c.into_surface()
+}

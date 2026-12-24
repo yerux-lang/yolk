@@ -1,6 +1,7 @@
 // The performance spike: fill, encode and decode a 1024x768 surface (phase 1), draw paths and strokes on it (phase 2)
 // and draw gradients, clips by path, images and shadows (phase 3).
 // Run with `yerux run src/main.yx`.
+import yolk.blend
 import yolk.canvas
 import yolk.font
 import yolk.glyph
@@ -292,7 +293,37 @@ fn jpeg_bench() {
   print("jpeg info: {us(t, time.monotonic_ns())} us")
 }
 
+fn phase5_bench() {
+  var c = canvas.canvas(surface.surface(1024, 768).unwrap())
+  c.clear(color.rgb(250, 250, 245))
+  let red = paint.paint(color.rgba(200, 40, 40, 140))
+  var t = time.monotonic_ns()
+  c.draw_rect(geom.rect(0, 0, 1024, 768), red)
+  let over = ms(t, time.monotonic_ns())
+  t = time.monotonic_ns()
+  c.draw_rect(geom.rect(0, 0, 1024, 768), red.with_blend(blend.BlendMode.Multiply))
+  let multiply = ms(t, time.monotonic_ns())
+  t = time.monotonic_ns()
+  c.draw_rect(geom.rect(0, 0, 1024, 768), red.with_blend(blend.BlendMode.DstOver))
+  let dstover = ms(t, time.monotonic_ns())
+  var b = path.builder()
+  b.move_to(px(10), px(10))
+  b.cubic_to(px(300), px(900), px(700), px(-100), px(1010), px(750))
+  let curve = b.finish().unwrap()
+  var pat = List<Int>.new()
+  pat.push(px(8))
+  pat.push(px(6))
+  t = time.monotonic_ns()
+  let plain = c.stroke_path(curve, paint.paint(color.rgb(20, 20, 20)), stroke.stroke(3))
+  let plain_ms = ms(t, time.monotonic_ns())
+  t = time.monotonic_ns()
+  let dashed = c.stroke_path_dashed(curve, paint.paint(color.rgb(20, 20, 20)), stroke.stroke(3), pat, 0)
+  let dashed_ms = ms(t, time.monotonic_ns())
+  print("phase5: fill source-over {over} ms, multiply {multiply} ms, dst-over {dstover} ms; curve stroke {plain_ms} ms, dashed {dashed_ms} ms ({dashed.unwrap()} edges against {plain.unwrap()})")
+}
+
 fn main() {
+  phase5_bench()
   jpeg_bench()
   phase3_bench()
   phase4_bench()

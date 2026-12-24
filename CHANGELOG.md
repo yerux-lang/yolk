@@ -1,6 +1,27 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
+
+Needs Yerux 3.2.7 or newer (tested with 3.4.0).
+
+- Blend modes: `Dst`, `DstOver`, `SrcIn`, `SrcOut`, `SrcAtop`, `DstAtop`, `Xor`, `Plus`, `Multiply`, `Screen`, `Darken` and
+  `Lighten` join the first five. `blend.blend_channel_full` takes the destination alpha that these modes need
+  (`blend_channel` still answers for the first five, with the same values as before) and `blend.is_extended` tells the
+  new ones apart. Their color channels are held at or below the result alpha.
+- Dashed strokes: `dash.dash` cuts flattened contours into the visible pieces of a pattern (24.8 lengths, any phase,
+  an odd pattern is read twice), and `Canvas.stroke_path_dashed` strokes them with the caps and joins of the stroke.
+  Capped by `limits.MAX_DASH_ENTRIES` (32), `MAX_DASH_PIECES` (100,000) and `MAX_DASH_STEPS` (1,000,000), and by the
+  point cap of a flattened path.
+- Tests: `tests/phase5.yx` (properties: a dashed butt line is the sum of aligned rectangles, phase and odd patterns, a
+  long dash is the plain stroke, every mode keeps a valid premultiplied pixel), `tests/hostile6.yx` (bad patterns,
+  too many dashes, extreme phases and coordinates, deterministic fuzzing of dashes and modes) and 7 new goldens
+  (88 in all, `p5_*`).
+- Output of every earlier golden is unchanged byte for byte.
+- [docs/COVERAGE.md](docs/COVERAGE.md): the area-by-area coverage against the reference engine.
+- Benchmark: see the phase 5 lines in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+- Not in this round: overlay and the other separable modes with their own alpha rule, layers, `GPOS`.
+
+## Included in the 0.1.0 tag as released (phases 2 to 4 and 3b)
 
 Needs Yerux 3.2.7 or newer.
 

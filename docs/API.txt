@@ -1,10 +1,24 @@
 blend: BlendMode.Clear
+blend: BlendMode.Darken
+blend: BlendMode.Dst
+blend: BlendMode.DstAtop
 blend: BlendMode.DstIn
 blend: BlendMode.DstOut
+blend: BlendMode.DstOver
+blend: BlendMode.Lighten
+blend: BlendMode.Multiply
+blend: BlendMode.Plus
+blend: BlendMode.Screen
 blend: BlendMode.Src
+blend: BlendMode.SrcAtop
+blend: BlendMode.SrcIn
+blend: BlendMode.SrcOut
 blend: BlendMode.SrcOver
+blend: BlendMode.Xor
 blend: enum BlendMode
 blend: fn blend_channel(mode: BlendMode, s: Int, sa: Int, d: Int) -> Int
+blend: fn blend_channel_full(mode: BlendMode, s: Int, sa: Int, d: Int, da: Int) -> Int
+blend: fn is_extended(mode: BlendMode) -> Bool
 canvas: Canvas.fn clear(mut self, c: view color.Color)
 canvas: Canvas.fn clip_bounds(view self) -> geom.Rect
 canvas: Canvas.fn clip_path(mut self, shape: view path.Path, rule: path.FillRule) -> Result<Int, String>
@@ -31,6 +45,7 @@ canvas: Canvas.fn save(mut self) -> Result<Int, String>
 canvas: Canvas.fn save_depth(view self) -> Int
 canvas: Canvas.fn snapshot(view self) -> surface.Surface
 canvas: Canvas.fn stroke_path(mut self, shape: view path.Path, p: view paint.Paint, style: view stroke.Stroke) -> Result<Int, String>
+canvas: Canvas.fn stroke_path_dashed(mut self, shape: view path.Path, p: view paint.Paint, style: view stroke.Stroke, pattern: view List<Int>, phase: Int) -> Result<Int, String>
 canvas: Canvas.fn translate(mut self, dx: Int, dy: Int)
 canvas: Canvas.fn width(view self) -> Int
 canvas: fn canvas(target: surface.Surface) -> Canvas
@@ -55,6 +70,7 @@ color: fn transparent() -> Color
 color: fn unpremultiply(c: view Color) -> Color
 color: fn white() -> Color
 color: struct Color
+dash: fn dash(f: view path.Flat, pattern: view List<Int>, phase: Int) -> Result<path.Flat, String>
 diff: DiffReport.fn describe(view self) -> String
 diff: DiffReport.fn is_match(view self) -> Bool
 diff: fn diff(a: view surface.Surface, b: view surface.Surface, tolerance: Int) -> DiffReport
@@ -158,6 +174,9 @@ limits: const MAX_COMPOSITE_DEPTH: Int
 limits: const MAX_COMPOSITE_PARTS: Int
 limits: const MAX_COORD: Int
 limits: const MAX_CURVE_SEGMENTS: Int
+limits: const MAX_DASH_ENTRIES: Int
+limits: const MAX_DASH_PIECES: Int
+limits: const MAX_DASH_STEPS: Int
 limits: const MAX_DECODED_PIXELS: Int
 limits: const MAX_FLATTENED_EDGES: Int
 limits: const MAX_FONT_BYTES: Int

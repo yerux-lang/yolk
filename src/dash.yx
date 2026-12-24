@@ -1,0 +1,189 @@
+// dash: cuts flattened contours into the visible pieces of a dash pattern. The pieces are open contours, so the
+// stroker gives each one its own caps, and a piece that crosses a corner keeps its join. The pattern is in 24.8 fixed
+// point and alternates on, off, on, ...; a pattern with an odd number of entries is read twice over (as in the
+// reference), so that on and off swap on the second round. Every contour starts the pattern again, at the phase.
+// A closed contour is cut like an open one that returns to its start: a dash that spans the start is two pieces.
+// Everything is integer arithmetic; the work is capped in pieces, in steps and in points before it is done.
+import geom
+import limits
+import path
+import std.math as math
+
+struct Cut {
+  out: path.Flat,
+  piece: Bool,
+  pieces: Int,
+  steps: Int,
+  index: Int,
+  rem: Int,
+  err: String,
+}
+
+fn abs(v: Int) -> Int { return if v < 0 { 0 - v } else { v } }
+
+// the length of (dx, dy) for components up to 2^31: very large vectors are measured at a quarter of their size so the
+// squares cannot overflow
+fn hypot(dx: Int, dy: Int) -> Int {
+  let ax = abs(dx)
+  let ay = abs(dy)
+  if ax >= 1073741824 || ay >= 1073741824 {
+    let qx = ax / 4
+    let qy = ay / 4
+    return math.isqrt(qx * qx + qy * qy) * 4
+  }
+  return math.isqrt(ax * ax + ay * ay)
+}
+
+fn entry(pattern: view List<Int>, index: Int) -> Int {
+  return pattern.get(index % pattern.len())
+}
+
+// is the entry `index` of the (possibly doubled) pattern a visible one
+fn is_on(index: Int) -> Bool { return index % 2 == 0 }
+
+fn room(c: view Cut) -> Bool {
+  return c.out.xs.len() + c.out.starts.len() + 2 <= limits.MAX_FLATTENED_EDGES
+}
+
+fn add(c: mut Cut, x: Int, y: Int, smooth: Bool) {
+  if !room(c) {
+    c.err = "dashed stroke would pass {limits.MAX_FLATTENED_EDGES} points"
+    return
+  }
+  c.out.xs.push(x)
+  c.out.ys.push(y)
+  c.out.smooth.push(smooth)
+}
+
+fn open_piece(c: mut Cut, x: Int, y: Int) {
+  if c.pieces >= limits.MAX_DASH_PIECES {
+    c.err = "dashed stroke has more than {limits.MAX_DASH_PIECES} dashes"
+    return
+  }
+  c.pieces = c.pieces + 1
+  c.out.starts.push(c.out.xs.len())
+  c.out.closed.push(false)
+  c.piece = true
+  add(c, x, y, false)
+}
+
+// end the piece being built; a piece of one point (opened at the very end of a contour) is dropped
+fn close_piece(c: mut Cut) {
+  if !c.piece { return }
+  c.piece = false
+  let k = c.out.starts.len() - 1
+  if c.out.xs.len() - c.out.starts.get(k) < 2 {
+    let from = c.out.starts.get(k)
+    while c.out.xs.len() > from {
+      c.out.xs.pop()
+      c.out.ys.pop()
+      c.out.smooth.pop()
+    }
+    c.out.starts.pop()
+    c.out.closed.pop()
+    c.pieces = c.pieces - 1
+  }
+}
+
+// step to the next entry of the pattern
+fn advance(c: mut Cut, pattern: view List<Int>, period: Int) {
+  c.index = (c.index + 1) % period
+  c.rem = entry(pattern, c.index)
+  c.steps = c.steps + 1
+  if c.steps > limits.MAX_DASH_STEPS {
+    c.err = "dash pattern needs more than {limits.MAX_DASH_STEPS} steps"
+  }
+}
+
+// walk the segment from (ax, ay) to (bx, by); `sb` is the smooth flag of its end point
+fn segment(c: mut Cut, pattern: view List<Int>, period: Int, ax: Int, ay: Int, bx: Int, by: Int, sb: Bool) {
+  let dx = bx - ax
+  let dy = by - ay
+  let len = hypot(dx, dy)
+  var pos = 0
+  while c.err.is_empty() {
+    if c.rem == 0 {
+      // the entry ends here: a visible one ends its piece (a zero-length one is a dot), then the next begins
+      let x = ax + geom.div_round(dx * pos, if len == 0 { 1 } else { len })
+      let y = ay + geom.div_round(dy * pos, if len == 0 { 1 } else { len })
+      if is_on(c.index) {
+        if !c.piece { open_piece(c, x, y) }
+        add(c, x, y, false)
+        close_piece(c)
+      }
+      advance(c, pattern, period)
+      if c.err.is_empty() && is_on(c.index) { open_piece(c, x, y) }
+      continue
+    }
+    if pos >= len { break }
+    var step = len - pos
+    if c.rem < step { step = c.rem }
+    pos = pos + step
+    c.rem = c.rem - step
+    if c.rem > 0 && c.piece { add(c, bx, by, sb) }
+  }
+}
+
+/// The visible pieces of `f` for `pattern`, as open contours. `pattern` is in 24.8 fixed point: lengths of dashes and
+/// gaps in turn, starting with a dash; an odd count is repeated to make an even one. `phase` (24.8, may be negative)
+/// is how far into the pattern every contour starts. Fails when the pattern is empty, longer than
+/// `limits.MAX_DASH_ENTRIES`, has a negative entry or adds up to zero, or when the result would have more than
+/// `limits.MAX_DASH_PIECES` dashes or `limits.MAX_FLATTENED_EDGES` points, or take more than `limits.MAX_DASH_STEPS`
+/// steps along the pattern.
+pub fn dash(f: view path.Flat, pattern: view List<Int>, phase: Int) -> Result<path.Flat, String> {
+  let n = pattern.len()
+  if n == 0 { return Err("dash pattern is empty") }
+  if n > limits.MAX_DASH_ENTRIES { return Err("dash pattern has more than {limits.MAX_DASH_ENTRIES} entries") }
+  var p = List<Int>.new()
+  var total = 0
+  for i in 0..n {
+    let v = pattern.get(i)
+    if v < 0 { return Err("dash pattern has a negative entry") }
+    let w = geom.clamp_fixed(v)
+    p.push(w)
+    total = total + w
+  }
+  if total == 0 { return Err("dash pattern adds up to zero") }
+  let period = if n % 2 == 1 { n * 2 } else { n }
+  let round = if n % 2 == 1 { total * 2 } else { total }
+  // total is at most 32 * 2^30 here, so none of this overflows
+  var start = geom.clamp_fixed(phase) % round
+  if start < 0 { start = start + round }
+  var c = Cut {
+    out: path.Flat { xs: List<Int>.new(), ys: List<Int>.new(), smooth: List<Bool>.new(), starts: List<Int>.new(), closed: List<Bool>.new() },
+    piece: false,
+    pieces: 0,
+    steps: 0,
+    index: 0,
+    rem: 0,
+    err: String.new(),
+  }
+  for k in 0..f.contours() {
+    let from = f.starts.get(k)
+    let to = f.end_of(k)
+    if to - from < 1 { continue }
+    // find where in the pattern the contour starts
+    c.index = 0
+    c.rem = entry(p, 0)
+    var left = start
+    while left > 0 && left >= c.rem && c.err.is_empty() {
+      left = left - c.rem
+      advance(c, p, period)
+    }
+    c.rem = c.rem - left
+    if !c.err.is_empty() { return Err(c.err.clone()) }
+    c.piece = false
+    if is_on(c.index) { open_piece(c, f.xs.get(from), f.ys.get(from)) }
+    for i in from + 1..to {
+      segment(c, p, period, f.xs.get(i - 1), f.ys.get(i - 1), f.xs.get(i), f.ys.get(i), f.smooth.get(i))
+      if !c.err.is_empty() { return Err(c.err.clone()) }
+    }
+    if f.closed.get(k) && to - from >= 2 {
+      segment(c, p, period, f.xs.get(to - 1), f.ys.get(to - 1), f.xs.get(from), f.ys.get(from), f.smooth.get(from))
+      if !c.err.is_empty() { return Err(c.err.clone()) }
+    }
+    close_piece(c)
+    if !c.err.is_empty() { return Err(c.err.clone()) }
+  }
+  return Ok(path.Flat { xs: c.out.xs.copy(), ys: c.out.ys.copy(), smooth: c.out.smooth.copy(), starts: c.out.starts.copy(), closed: c.out.closed.copy() })
+}

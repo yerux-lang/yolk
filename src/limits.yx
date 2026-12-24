@@ -83,3 +83,9 @@ pub const MAX_JPEG_PLANE_BYTES: Int = 134217728
 pub const MAX_JPEG_COEFF_BYTES: Int = 268435456
 /// Largest number of scans of one JPEG.
 pub const MAX_JPEG_SCANS: Int = 256
+/// Largest number of entries of a dash pattern.
+pub const MAX_DASH_ENTRIES: Int = 32
+/// Largest number of dashes (visible pieces) one dashed stroke may produce.
+pub const MAX_DASH_PIECES: Int = 100000
+/// Largest number of steps along a dash pattern one dashed stroke may take, zero-length entries included.
+pub const MAX_DASH_STEPS: Int = 1000000

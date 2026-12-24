@@ -147,6 +147,15 @@ PNG encoding is the slowest step: about 210 ms for a 0.8 Mpx image that compress
 when a picture is saved, not when it is drawn, so it is not on the repaint path. Decoding takes under 100 ms for the
 same images, which matters for loading assets.
 
+## Phase 5: blend modes and dashes
+
+Measured with `bench` (1024 by 768 surface, a Ryzen 5 4600H shared with other jobs, so absolute numbers are noisy; the two
+runs agreed to the millisecond): a translucent full-surface rectangle 47 and 48 ms with source-over, 55 ms with
+multiply and 37 ms with destination-over. A curve stroke of 3 px takes 1 ms plain and 1 ms dashed in a pattern of 8 and 6
+pixels (522 edges against 222). The extended modes go through the general per-pixel path, which is a little slower than the
+source-over shortcut for opaque colors; no claim is made about the speed of the first five modes against 0.1.0 beyond
+what the table of the changelog says.
+
 ## What dominates
 
 - The pixel loops are fast because the native backend turns `List<UInt8>` indexing into one bounds check and one

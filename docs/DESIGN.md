@@ -262,3 +262,17 @@ The main one is the speed of pixel loops in a language without vector instructio
 Phase 1 measured it (see [Benchmarks](BENCHMARKS.md)): a fill of 1 Mpx costs a few milliseconds, so the budget of
 the plan (under half a second for a megapixel, under 100 ms for a typical interface frame) is met with a wide margin
 for rectangles. Phases 2 to 4 measured the paths, shaders and text: a 2,000-character paragraph costs about ten milliseconds.
+
+## Decisions of 0.2.0 (more blend modes, dashes)
+
+- The new blend modes are the ones that need only the source and destination colors and alphas, so they fit one
+  function, `blend_channel_full`, which gives the alpha of the result when called with the alphas themselves. Overlay,
+  the light modes, dodge, burn, difference and exclusion need a different alpha rule and stay out until something uses them.
+- Channel rounding in the new modes can leave a color channel one above the alpha, so `surface` clamps it for them
+  (and only for them: the first five modes are untouched, so no old golden changes).
+- A dash is cut from the flattened contour, so a curve is dashed by arc length of its flattened form, to within the
+  flattening tolerance. Each dash is an open contour: the stroker gives it caps, and a dash across a corner keeps its join.
+- Every contour restarts the pattern at the phase. A closed contour is a contour that returns to its start, so a dash
+  that spans the start is two pieces.
+- The work is bounded before it is done: entries, dashes (visible pieces), steps along the pattern and points are all
+  capped, so a tiny pattern on a huge path is an `Err`, not a hang.

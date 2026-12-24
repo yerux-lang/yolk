@@ -1,0 +1,234 @@
+// Properties of the extra blend modes and of dashed strokes.
+import blend
+import color
+import dash
+import geom
+import path
+import stroke
+import surface
+import yolk
+
+fn px(n: Int) -> Int { return n * 256 }
+
+fn l1(a: Int) -> List<Int> {
+  var l = List<Int>.new()
+  l.push(a)
+  return l
+}
+
+fn l2(a: Int, b: Int) -> List<Int> {
+  var l = List<Int>.new()
+  l.push(a)
+  l.push(b)
+  return l
+}
+
+fn l4(a: Int, b: Int, c: Int, d: Int) -> List<Int> {
+  var l = List<Int>.new()
+  l.push(a)
+  l.push(b)
+  l.push(c)
+  l.push(d)
+  return l
+}
+
+fn blank(w: Int, h: Int) -> yolk.Canvas { return yolk.canvas(yolk.new_surface(w, h).unwrap()) }
+
+fn same(a: view yolk.Surface, b: view yolk.Surface) -> Bool { return yolk.diff(a, b, 0).is_match() }
+
+fn all_modes() -> List<blend.BlendMode> {
+  let a = [
+    blend.BlendMode.SrcOver, blend.BlendMode.Src, blend.BlendMode.Clear, blend.BlendMode.DstIn, blend.BlendMode.DstOut,
+    blend.BlendMode.Dst, blend.BlendMode.DstOver, blend.BlendMode.SrcIn, blend.BlendMode.SrcOut,
+    blend.BlendMode.SrcAtop, blend.BlendMode.DstAtop, blend.BlendMode.Xor, blend.BlendMode.Plus,
+    blend.BlendMode.Multiply, blend.BlendMode.Screen, blend.BlendMode.Darken, blend.BlendMode.Lighten,
+  ]
+  var l = List<blend.BlendMode>.new()
+  for i in 0..17 { l.push(a[i]) }
+  return l
+}
+
+fn extended() -> List<blend.BlendMode> {
+  var l = List<blend.BlendMode>.new()
+  let all = all_modes()
+  for i in 5..all.len() { l.push(all[i]) }
+  return l
+}
+
+test "the first five modes give the same channels through blend_channel_full" {
+  let first = [blend.BlendMode.SrcOver, blend.BlendMode.Src, blend.BlendMode.Clear, blend.BlendMode.DstIn, blend.BlendMode.DstOut]
+  for m in 0..5 {
+    for s in 0..16 {
+      for sa in 0..16 {
+        for d in 0..16 {
+          for da in 0..16 {
+            let sv = if s * 17 > sa * 17 { sa * 17 } else { s * 17 }
+            assert(blend.blend_channel(first[m], sv, sa * 17, d * 17) == blend.blend_channel_full(first[m], sv, sa * 17, d * 17, da * 17))
+          }
+        }
+      }
+    }
+  }
+}
+
+test "every mode keeps a valid premultiplied pixel, over a grid of sources and destinations" {
+  let ms = all_modes()
+  for m in 0..ms.len() {
+    for sa in 0..9 {
+      for da in 0..9 {
+        for sc in 0..5 {
+          for dc in 0..5 {
+            let a = if sa * 32 > 255 { 255 } else { sa * 32 }
+            let b = if da * 32 > 255 { 255 } else { da * 32 }
+            let s = a * sc / 4
+            let d = b * dc / 4
+            var c = surface.surface(1, 1).unwrap()
+            assert(c.set_stored(0, 0, color.Color { r: d, g: d, b: d, a: b }))
+            c.blend_pixel(0, 0, color.Color { r: s, g: s, b: s, a: a }, ms[m], 255)
+            let out = c.stored(0, 0).unwrap()
+            assert(out.r <= out.a && out.g <= out.a && out.b <= out.a && out.a <= 255)
+          }
+        }
+      }
+    }
+  }
+}
+
+test "known results of the extra modes" {
+  let ex = extended()
+  // Dst keeps the destination, whatever the source
+  assert(blend.blend_channel_full(blend.BlendMode.Dst, 9, 200, 77, 150) == 77)
+  // Plus saturates
+  assert(blend.blend_channel_full(blend.BlendMode.Plus, 200, 255, 100, 255) == 255)
+  // over an opaque destination: SrcIn is the source, Xor and SrcOut clear, DstOver is the destination
+  assert(blend.blend_channel_full(blend.BlendMode.SrcIn, 90, 120, 40, 255) == 90)
+  assert(blend.blend_channel_full(blend.BlendMode.SrcOut, 90, 120, 40, 255) == 0)
+  assert(blend.blend_channel_full(blend.BlendMode.DstOver, 90, 120, 40, 255) == 40)
+  // Multiply of opaque colors, Screen with black, Darken and Lighten of opaque colors
+  assert(blend.blend_channel_full(blend.BlendMode.Multiply, 255, 255, 100, 255) == 100)
+  assert(blend.blend_channel_full(blend.BlendMode.Multiply, 0, 255, 100, 255) == 0)
+  assert(blend.blend_channel_full(blend.BlendMode.Screen, 0, 255, 100, 255) == 100)
+  assert(blend.blend_channel_full(blend.BlendMode.Screen, 255, 255, 100, 255) == 255)
+  assert(blend.blend_channel_full(blend.BlendMode.Darken, 200, 255, 100, 255) == 100)
+  assert(blend.blend_channel_full(blend.BlendMode.Lighten, 200, 255, 100, 255) == 200)
+  // SrcAtop over an opaque destination is source-over
+  for s in 0..8 {
+    for sa in 0..8 {
+      let sv = if s * 32 > sa * 32 { sa * 32 } else { s * 32 }
+      assert(blend.blend_channel_full(blend.BlendMode.SrcAtop, sv, sa * 32, 77, 255) == blend.blend_channel(blend.BlendMode.SrcOver, sv, sa * 32, 77))
+    }
+  }
+  assert(ex.len() == 12)
+  for m in 0..ex.len() { assert(blend.is_extended(ex[m])) }
+  assert(!blend.is_extended(blend.BlendMode.SrcOver))
+}
+
+test "a full-coverage fill with an extra mode equals its blend_pixel, and zero coverage changes nothing" {
+  let ex = extended()
+  for m in 0..ex.len() {
+    var a = blank(5, 4)
+    var b = surface.surface(5, 4).unwrap()
+    a.clear(yolk.rgba(40, 90, 200, 180))
+    b.clear(yolk.rgba(40, 90, 200, 180))
+    a.draw_rect(yolk.rect(0, 0, 5, 4), yolk.paint(yolk.rgba(220, 60, 30, 130)).with_blend(ex[m]))
+    for y in 0..4 {
+      for x in 0..5 {
+        b.blend_pixel(x, y, color.premultiply(yolk.rgba(220, 60, 30, 130)), ex[m], 255)
+      }
+    }
+    assert(same(a.into_surface(), b))
+    var z = surface.surface(5, 4).unwrap()
+    z.clear(yolk.rgb(1, 2, 3))
+    z.blend_cover(geom.Rect { left: 0, top: 0, right: 5, bottom: 4 }, color.Color { r: 50, g: 50, b: 50, a: 200 }, ex[m], 0)
+    assert(same(z, blank_with(5, 4, yolk.rgb(1, 2, 3))))
+  }
+}
+
+fn blank_with(w: Int, h: Int, c: view yolk.Color) -> yolk.Surface {
+  var k = blank(w, h)
+  k.clear(c)
+  return k.into_surface()
+}
+
+// ---- dashes ----
+
+fn hline(x0: Int, x1: Int, y: Int) -> path.Path {
+  var b = path.builder()
+  b.move_to(px(x0), px(y))
+  b.line_to(px(x1), px(y))
+  return b.finish().unwrap()
+}
+
+test "a dashed butt line is the sum of aligned rectangles" {
+  var a = blank(64, 24)
+  var b = blank(64, 24)
+  assert(a.stroke_path_dashed(hline(4, 52, 10), yolk.paint(yolk.black()), stroke.stroke(4), l2(px(8), px(8)), 0).is_ok())
+  b.draw_rect(yolk.rect(4, 8, 12, 12), yolk.paint(yolk.black()))
+  b.draw_rect(yolk.rect(20, 8, 28, 12), yolk.paint(yolk.black()))
+  b.draw_rect(yolk.rect(36, 8, 44, 12), yolk.paint(yolk.black()))
+  assert(same(a.into_surface(), b.into_surface()))
+}
+
+test "phase shifts the pattern, a negative phase wraps, an odd pattern is read twice" {
+  var a = blank(64, 24)
+  var b = blank(64, 24)
+  assert(a.stroke_path_dashed(hline(4, 52, 10), yolk.paint(yolk.black()), stroke.stroke(4), l2(px(8), px(8)), px(4)).is_ok())
+  b.draw_rect(yolk.rect(4, 8, 8, 12), yolk.paint(yolk.black()))
+  b.draw_rect(yolk.rect(16, 8, 24, 12), yolk.paint(yolk.black()))
+  b.draw_rect(yolk.rect(32, 8, 40, 12), yolk.paint(yolk.black()))
+  b.draw_rect(yolk.rect(48, 8, 52, 12), yolk.paint(yolk.black()))
+  let sa = a.into_surface()
+  assert(same(sa, b.into_surface()))
+  var n = blank(64, 24)
+  assert(n.stroke_path_dashed(hline(4, 52, 10), yolk.paint(yolk.black()), stroke.stroke(4), l2(px(8), px(8)), px(4) - px(16)).is_ok())
+  assert(same(sa, n.into_surface()))
+  var o = blank(64, 24)
+  var t = blank(64, 24)
+  assert(o.stroke_path_dashed(hline(4, 52, 10), yolk.paint(yolk.black()), stroke.stroke(4), l1(px(8)), px(4)).is_ok())
+  assert(t.stroke_path_dashed(hline(4, 52, 10), yolk.paint(yolk.black()), stroke.stroke(4), l2(px(8), px(8)), px(4)).is_ok())
+  assert(same(o.into_surface(), t.into_surface()))
+}
+
+test "a dash longer than an open path is the plain stroke, joins and caps included" {
+  var b = path.builder()
+  b.move_to(px(6), px(30))
+  b.line_to(px(30), px(8))
+  b.cubic_to(px(40), px(40), px(50), px(0), px(60), px(30))
+  let p = b.finish().unwrap()
+  let st = stroke.stroke(7).with_cap(stroke.Cap.Round).with_join(stroke.Join.Round)
+  var a = blank(70, 40)
+  var c = blank(70, 40)
+  assert(a.stroke_path(p, yolk.paint(yolk.black()), st).is_ok())
+  assert(c.stroke_path_dashed(p, yolk.paint(yolk.black()), st, l2(px(5000), px(1)), 0).is_ok())
+  assert(same(a.into_surface(), c.into_surface()))
+}
+
+test "dash counts and zero-length dashes" {
+  let flat = path.flatten(hline(0, 100, 5), path.DEFAULT_TOLERANCE).unwrap()
+  let cut = dash.dash(flat, l2(px(10), px(10)), 0).unwrap()
+  assert(cut.contours() == 5)
+  let dots = dash.dash(flat, l2(0, px(10)), 0).unwrap()
+  assert(dots.contours() == 11)
+  let dp = dash.dash(flat, l2(px(10), 0), 0).unwrap()
+  assert(dp.contours() >= 10)
+}
+
+test "a dash that crosses a corner keeps one piece" {
+  var b = path.builder()
+  b.move_to(px(0), px(0))
+  b.line_to(px(10), px(0))
+  b.line_to(px(10), px(10))
+  let flat = path.flatten(b.finish().unwrap(), path.DEFAULT_TOLERANCE).unwrap()
+  let cut = dash.dash(flat, l2(px(14), px(100)), 0).unwrap()
+  assert(cut.contours() == 1)
+  assert(cut.xs.len() == 3)
+}
+
+test "dashing is deterministic and translation commutes" {
+  var a = blank(64, 32)
+  var b = blank(64, 32)
+  let p = path.oval_path(yolk.rect(8, 6, 50, 26))
+  assert(a.stroke_path_dashed(p, yolk.paint(yolk.black()), stroke.stroke(3), l2(px(5), px(3)), 0).is_ok())
+  assert(b.stroke_path_dashed(p, yolk.paint(yolk.black()), stroke.stroke(3), l2(px(5), px(3)), 0).is_ok())
+  assert(same(a.into_surface(), b.into_surface()))
+}

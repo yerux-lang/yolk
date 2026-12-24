@@ -3,6 +3,7 @@
 // deterministic: the same calls always produce the same bytes.
 import blend
 import color
+import dash
 import edge
 import font
 import geom
@@ -285,6 +286,22 @@ impl Canvas {
   fn stroke_path(mut self, shape: view path.Path, p: view paint.Paint, style: view stroke.Stroke) -> Result<Int, String> {
     let flat = path.flatten(shape, path.DEFAULT_TOLERANCE)?
     let edges = stroke.outline(flat, style, self.clip, self.tx, self.ty)?
+    if self.clip.is_empty() { return Ok(0) }
+    var t = self.target.pop()
+    scan.fill(t, edges, self.clip, p, self.tx, self.ty, self.masks, path.FillRule.NonZero)
+    self.target.push(move t)
+    return Ok(edges.len())
+  }
+
+  /// Stroke `shape` as dashes: `pattern` (24.8 fixed point) alternates the lengths of a dash and a gap, starting with a
+  /// dash, and `phase` (24.8, may be negative) is how far into the pattern each contour starts; see `dash.dash`. Each
+  /// dash is stroked on its own with the caps of `style`, and a dash that passes a corner keeps its join. Returns the
+  /// number of edges scanned, or an error for a bad pattern, the errors of `stroke_path`, or a pattern that would make
+  /// more than `limits.MAX_DASH_PIECES` dashes; nothing is drawn on an error.
+  fn stroke_path_dashed(mut self, shape: view path.Path, p: view paint.Paint, style: view stroke.Stroke, pattern: view List<Int>, phase: Int) -> Result<Int, String> {
+    let flat = path.flatten(shape, path.DEFAULT_TOLERANCE)?
+    let cut = dash.dash(flat, pattern, phase)?
+    let edges = stroke.outline(cut, style, self.clip, self.tx, self.ty)?
     if self.clip.is_empty() { return Ok(0) }
     var t = self.target.pop()
     scan.fill(t, edges, self.clip, p, self.tx, self.ty, self.masks, path.FillRule.NonZero)

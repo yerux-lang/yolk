@@ -27,6 +27,12 @@ pub fn surface(width: Int, height: Int) -> Result<Surface, String> {
   return Ok(Surface { width: width, height: height, pixels: move p })
 }
 
+// a premultiplied channel never exceeds the alpha; rounding of the extended modes can put it one above
+fn fit(v: Int, a: Int, ext: Bool) -> Int {
+  if ext && v > a { return a }
+  return v
+}
+
 impl Surface {
   /// The whole surface as a rectangle at the origin.
   fn bounds(view self) -> geom.Rect {
@@ -101,8 +107,7 @@ impl Surface {
       Src => { replace = true }
       SrcOver => { replace = sa == 255 }
       Clear => { replace = true }
-      DstIn => { replace = false }
-      DstOut => { replace = false }
+      _ => { replace = false }
     }
     var cr = sr
     var cg = sg
@@ -117,6 +122,7 @@ impl Surface {
       }
       _ => { }
     }
+    let ext = blend.is_extended(mode)
     let r8 = cr.to_uint8()
     let g8 = cg.to_uint8()
     let b8 = cb.to_uint8()
@@ -134,10 +140,11 @@ impl Surface {
           let dg = self.pixels.at(o + 1).to_int()
           let db = self.pixels.at(o + 2).to_int()
           let da = self.pixels.at(o + 3).to_int()
-          self.pixels.set(o, blend.blend_channel(mode, sr, sa, dr).to_uint8())
-          self.pixels.set(o + 1, blend.blend_channel(mode, sg, sa, dg).to_uint8())
-          self.pixels.set(o + 2, blend.blend_channel(mode, sb, sa, db).to_uint8())
-          self.pixels.set(o + 3, blend.blend_channel(mode, sa, sa, da).to_uint8())
+          let na = blend.blend_channel_full(mode, sa, sa, da, da)
+          self.pixels.set(o, fit(blend.blend_channel_full(mode, sr, sa, dr, da), na, ext).to_uint8())
+          self.pixels.set(o + 1, fit(blend.blend_channel_full(mode, sg, sa, dg, da), na, ext).to_uint8())
+          self.pixels.set(o + 2, fit(blend.blend_channel_full(mode, sb, sa, db, da), na, ext).to_uint8())
+          self.pixels.set(o + 3, na.to_uint8())
         }
         o = o + 4
       }
@@ -177,6 +184,7 @@ impl Surface {
       return
     }
     let keep = 255 - cv
+    let ext = blend.is_extended(mode)
     for y in r.top..r.bottom {
       var o = (y * self.width + r.left) * 4
       for _ in r.left..r.right {
@@ -184,10 +192,10 @@ impl Surface {
         let dg = self.pixels.at(o + 1).to_int()
         let db = self.pixels.at(o + 2).to_int()
         let da = self.pixels.at(o + 3).to_int()
-        let nr = color.div255(blend.blend_channel(mode, sr, sa, dr) * cv + dr * keep)
-        let ng = color.div255(blend.blend_channel(mode, sg, sa, dg) * cv + dg * keep)
-        let nb = color.div255(blend.blend_channel(mode, sb, sa, db) * cv + db * keep)
-        let na = color.div255(blend.blend_channel(mode, sa, sa, da) * cv + da * keep)
+        let na = color.div255(blend.blend_channel_full(mode, sa, sa, da, da) * cv + da * keep)
+        let nr = fit(color.div255(blend.blend_channel_full(mode, sr, sa, dr, da) * cv + dr * keep), na, ext)
+        let ng = fit(color.div255(blend.blend_channel_full(mode, sg, sa, dg, da) * cv + dg * keep), na, ext)
+        let nb = fit(color.div255(blend.blend_channel_full(mode, sb, sa, db, da) * cv + db * keep), na, ext)
         self.pixels.set(o, nr.to_uint8())
         self.pixels.set(o + 1, ng.to_uint8())
         self.pixels.set(o + 2, nb.to_uint8())
@@ -235,16 +243,21 @@ impl Surface {
     let dg = self.pixels.at(o + 1).to_int()
     let db = self.pixels.at(o + 2).to_int()
     let da = self.pixels.at(o + 3).to_int()
-    var nr = blend.blend_channel(mode, sr, sa, dr)
-    var ng = blend.blend_channel(mode, sg, sa, dg)
-    var nb = blend.blend_channel(mode, sb, sa, db)
-    var na = blend.blend_channel(mode, sa, sa, da)
+    var nr = blend.blend_channel_full(mode, sr, sa, dr, da)
+    var ng = blend.blend_channel_full(mode, sg, sa, dg, da)
+    var nb = blend.blend_channel_full(mode, sb, sa, db, da)
+    var na = blend.blend_channel_full(mode, sa, sa, da, da)
     if !over && cv < 255 {
       let keep = 255 - cv
       nr = color.div255(nr * cv + dr * keep)
       ng = color.div255(ng * cv + dg * keep)
       nb = color.div255(nb * cv + db * keep)
       na = color.div255(na * cv + da * keep)
+    }
+    if blend.is_extended(mode) {
+      nr = fit(nr, na, true)
+      ng = fit(ng, na, true)
+      nb = fit(nb, na, true)
     }
     self.pixels.set(o, nr.to_uint8())
     self.pixels.set(o + 1, ng.to_uint8())
