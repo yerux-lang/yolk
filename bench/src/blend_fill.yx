@@ -1,0 +1,101 @@
+// Microbenchmark of the fill paths on a 1024x768 surface: nanoseconds per case, one line each.
+import yolk.blend
+import yolk.canvas
+import yolk.color
+import yolk.geom
+import yolk.gradient
+import yolk.paint
+import yolk.path
+import yolk.surface
+import std.time
+
+fn px(n: Int) -> Int { return n * 256 }
+
+fn background(c: mut canvas.Canvas) {
+  c.draw_rect(geom.rect(0, 0, 1024, 768), paint.paint(color.rgba(40, 90, 160, 180)).with_blend(blend.BlendMode.Src))
+}
+
+fn fill(name: view String, mode: blend.BlendMode, ink: color.Color) {
+  var c = canvas.canvas(surface.surface(1024, 768).unwrap())
+  let full = geom.rect(0, 0, 1024, 768)
+  var total = 0
+  for i in 0..8 {
+    background(c)
+    let p = paint.paint(color.rgba(ink.r, ink.g, ink.b, ink.a)).with_blend(mode)
+    let t = time.monotonic_ns()
+    c.draw_rect(full, p)
+    total = total + (time.monotonic_ns() - t)
+  }
+  print("{name} {total / 8}")
+}
+
+fn two_stops() -> List<gradient.Stop> {
+  var st = List<gradient.Stop>.new()
+  st.push(gradient.stop(0, color.rgb(250, 90, 30)))
+  st.push(gradient.stop(65536, color.rgba(20, 40, 160, 200)))
+  return st
+}
+
+fn masked(name: view String, mode: blend.BlendMode) {
+  var c = canvas.canvas(surface.surface(1024, 768).unwrap())
+  background(c)
+  let _ = c.clip_path(path.circle_path_fixed(px(512), px(384), px(380)), path.FillRule.NonZero)
+  let full = geom.rect(0, 0, 1024, 768)
+  var total = 0
+  for i in 0..4 {
+    let p = paint.paint(color.rgba(10, 120, 60, 128)).with_blend(mode)
+    let t = time.monotonic_ns()
+    c.draw_rect(full, p)
+    total = total + (time.monotonic_ns() - t)
+  }
+  print("{name} {total / 4}")
+}
+
+fn shaded(name: view String, mode: blend.BlendMode) {
+  var c = canvas.canvas(surface.surface(1024, 768).unwrap())
+  background(c)
+  let lin = gradient.linear(0, 0, px(1024), px(768), two_stops(), gradient.Extend.Clamp).unwrap()
+  let p = paint.shaded(lin).with_blend(mode)
+  let full = geom.rect(0, 0, 1024, 768)
+  var total = 0
+  for i in 0..4 {
+    let t = time.monotonic_ns()
+    c.draw_rect(full, p)
+    total = total + (time.monotonic_ns() - t)
+  }
+  print("{name} {total / 4}")
+}
+
+// anti-aliased edges: many thin shapes, so partial coverage dominates
+fn edges(name: view String, mode: blend.BlendMode) {
+  var c = canvas.canvas(surface.surface(1024, 768).unwrap())
+  background(c)
+  let t = time.monotonic_ns()
+  for i in 0..150 {
+    var b = path.builder()
+    b.move_to(px(10 + i * 5), px(10))
+    b.line_to(px(60 + i * 5), px(750))
+    b.line_to(px(63 + i * 5), px(750))
+    b.close()
+    let _ = c.fill_path(b.finish().unwrap(), paint.paint(color.rgba(200, 40, 40, 150)).with_blend(mode), path.FillRule.NonZero)
+  }
+  print("{name} {time.monotonic_ns() - t}")
+}
+
+fn main() {
+  fill("fill/src-over-opaque", blend.BlendMode.SrcOver, color.rgb(200, 40, 40))
+  fill("fill/src-over", blend.BlendMode.SrcOver, color.rgba(200, 40, 40, 128))
+  fill("fill/src", blend.BlendMode.Src, color.rgba(200, 40, 40, 128))
+  fill("fill/clear", blend.BlendMode.Clear, color.rgba(200, 40, 40, 128))
+  fill("fill/dst-in", blend.BlendMode.DstIn, color.rgba(200, 40, 40, 128))
+  fill("fill/dst-out", blend.BlendMode.DstOut, color.rgba(200, 40, 40, 128))
+  masked("masked/src-over", blend.BlendMode.SrcOver)
+  masked("masked/src", blend.BlendMode.Src)
+  masked("masked/dst-in", blend.BlendMode.DstIn)
+  masked("masked/dst-out", blend.BlendMode.DstOut)
+  masked("masked/clear", blend.BlendMode.Clear)
+  shaded("gradient/src-over", blend.BlendMode.SrcOver)
+  edges("edges/src-over", blend.BlendMode.SrcOver)
+  edges("edges/src", blend.BlendMode.Src)
+  edges("edges/dst-out", blend.BlendMode.DstOut)
+}

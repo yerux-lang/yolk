@@ -169,3 +169,35 @@ what the table of the changelog says.
 The plan of the design document, kept here so it is not lost: cap the default surface size lower than the library
 limit; repaint only the dirty region (Yonder already computes one); keep a coverage accumulator per row in place of
 per-pixel edges; render glyphs once into masks and cache them (phase 4 does the last one). None of the others was needed.
+
+## Blend modes: 0.1.0, 0.2.0 and after the fix
+
+Measured on 2026-12-24 with Yerux 3.4.0 on the same 12-thread laptop, native backend, other work running on the
+machine. The program is `bench/src/blend_fill.yx` (1024 by 768, `yerux build src/blend_fill.yx -o blend_fill` in
+`bench/`); the three versions were built and run in turn, and each figure is the median of 9 runs, in milliseconds.
+
+0.2.0 sent the five original modes through the routine of the twelve new ones, and filled up to 2.4 times slower
+than 0.1.0. They have their own loops again, with the same pixels as 0.2.0.
+
+| Case | 0.1.0 | 0.2.0 | fixed |
+|---|---|---|---|
+| rectangle, source-over, opaque | 3.88 | 4.08 | 3.95 |
+| rectangle, source-over, translucent | 18.96 | 44.71 | 18.73 |
+| rectangle, source | 3.88 | 4.20 | 4.00 |
+| rectangle, clear | 3.88 | 4.08 | 3.94 |
+| rectangle, destination-in | 20.57 | 46.33 | 19.51 |
+| rectangle, destination-out | 22.17 | 47.22 | 21.11 |
+| through a circle mask, source-over | 23.71 | 38.21 | 23.09 |
+| through a circle mask, source | 21.86 | 35.47 | 21.60 |
+| through a circle mask, destination-in | 24.33 | 39.14 | 24.86 |
+| through a circle mask, destination-out | 25.15 | 40.61 | 25.47 |
+| through a circle mask, clear | 22.00 | 36.41 | 22.09 |
+| linear gradient, source-over | 42.35 | 68.20 | 42.74 |
+| 150 thin triangles (mostly edge pixels), source-over | 67.10 | 77.71 | 64.81 |
+| 150 thin triangles, source | 54.23 | 62.38 | 56.72 |
+| 150 thin triangles, destination-out | 59.24 | 71.62 | 61.79 |
+
+The last two stay 4 to 5% over 0.1.0; every other case is within 3% of it or faster. These loops are sensitive to
+where the compiler places them: edits to a neighbouring function moved single cases by up to 45%, so measure again
+after touching `surface.yx`.
+

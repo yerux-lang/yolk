@@ -57,7 +57,20 @@ pub fn is_extended(mode: BlendMode) -> Bool {
 /// and `d` the destination channel, all in 0..=255. The other modes need the destination alpha too: use
 /// `blend_channel_full`, which gives these same values for the first five.
 pub fn blend_channel(mode: BlendMode, s: Int, sa: Int, d: Int) -> Int {
-  return blend_channel_full(mode, s, sa, d, 255)
+  // the first five are written out here: they run once per channel of every blended pixel, and going through
+  // `blend_channel_full` made those fills up to twice as slow
+  match mode {
+    SrcOver => {
+      let v = s + color.div255(d * (255 - sa))
+      if v > 255 { return 255 }
+      return v
+    }
+    Src => { return s }
+    Clear => { return 0 }
+    DstIn => { return color.div255(d * sa) }
+    DstOut => { return color.div255(d * (255 - sa)) }
+    _ => { return blend_channel_full(mode, s, sa, d, 255) }
+  }
 }
 
 fn clamp255(v: Int) -> Int {

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: source-over, source, clear, destination-in and destination-out filled up to 2.4 times slower in 0.2.0 than
+  in 0.1.0. Same pixels, speed of 0.1.0 (see [BENCHMARKS.md](docs/BENCHMARKS.md)).
+
 ## 0.2.0
 
 Needs Yerux 3.2.7 or newer (tested with 3.4.0).
