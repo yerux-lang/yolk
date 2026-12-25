@@ -11,14 +11,14 @@ Yerux 3.2.7 or newer. New here? Read [Getting started](docs/getting-started.md);
 [API](docs/API.txt) · [Stability](docs/STABILITY.md) · [Benchmarks](docs/BENCHMARKS.md) · [Testing](docs/testing.md) ·
 [Coverage](docs/COVERAGE.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
 
-Status: **0.2.0 (phases 1 to 4 and 3b, plus dashes and more blend modes; see the [changelog](CHANGELOG.md)).** Surfaces, colors,
+Status: **0.2.1 (phases 1 to 4 and 3b, plus dashes and more blend modes; see the [changelog](CHANGELOG.md)).** Surfaces, colors,
 rectangles, lines, clipping by rectangle and by path, PNG reading and writing, JPEG reading (baseline and progressive),
 anti-aliased paths with curves, fills and strokes, linear and radial gradients, scaled and transformed images, soft
 shadows and text in TrueType fonts work and are tested. The window of Yonder (phase 5) comes next (see the table below).
 
 ```toml
 [dependencies]
-yolk = { git = "https://github.com/yerux-lang/yolk.git", tag = "v0.2.0" }
+yolk = { git = "https://github.com/yerux-lang/yolk.git", tag = "v0.2.1" }
 ```
 
 ```yerux

@@ -40,7 +40,7 @@ import text
 import std.fs
 
 /// The version of the library.
-pub fn version() -> String { return String.from("0.2.0") }
+pub fn version() -> String { return String.from("0.2.1") }
 
 /// The size, components and kind of a JPEG file; see `codec_jpeg.info`.
 pub type JpegInfo = codec_jpeg.JpegInfo

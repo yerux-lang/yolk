@@ -1,9 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.2.1
 
-- Fixed: source-over, source, clear, destination-in and destination-out filled up to 2.4 times slower in 0.2.0 than
-  in 0.1.0. Same pixels, speed of 0.1.0 (see [BENCHMARKS.md](docs/BENCHMARKS.md)).
+- Performance fix: 0.2.0 sent source-over, source, clear, destination-in and destination-out through the routine of the
+  new blend modes, and they filled up to 2.4 times slower than in 0.1.0 (a translucent 1024 by 768 source-over
+  rectangle went from 19 to 45 ms). They have their own loops again, with the same pixels as 0.2.0. Thin edges with
+  `Src` and `DstOut` remain 4 to 5% slower than in 0.1.0 (see [BENCHMARKS.md](docs/BENCHMARKS.md)).
 
 ## 0.2.0
 
