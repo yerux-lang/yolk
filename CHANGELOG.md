@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.2
 
 - Performance: `draw_text` with one color, no clip mask and source-over blends the glyph masks straight into the
   surface: 36 lines of 100 characters at 14 px go from 17.6 to 5.8 ms. A new surface is filled with fewer loop steps
