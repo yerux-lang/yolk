@@ -23,7 +23,27 @@ pub fn surface(width: Int, height: Int) -> Result<Surface, String> {
     return Err("surface of {width}x{height} exceeds {limits.MAX_SURFACE_PIXELS} pixels")
   }
   var p = List<UInt8>.new()
-  for _ in 0..width * height * 4 { p.push(0u8) }
+  // four pixels a turn: there is no bulk fill of a list, and this spends less on the loop itself
+  let count = width * height * 4
+  for _ in 0..count / 16 {
+    p.push(0u8)
+    p.push(0u8)
+    p.push(0u8)
+    p.push(0u8)
+    p.push(0u8)
+    p.push(0u8)
+    p.push(0u8)
+    p.push(0u8)
+    p.push(0u8)
+    p.push(0u8)
+    p.push(0u8)
+    p.push(0u8)
+    p.push(0u8)
+    p.push(0u8)
+    p.push(0u8)
+    p.push(0u8)
+  }
+  while p.len() < count { p.push(0u8) }
   return Ok(Surface { width: width, height: height, pixels: move p })
 }
 
@@ -242,6 +262,58 @@ impl Surface {
         self.pixels.set(o + 1, ng.to_uint8())
         self.pixels.set(o + 2, nb.to_uint8())
         self.pixels.set(o + 3, na.to_uint8())
+        o = o + 4
+      }
+    }
+  }
+
+  /// Blend `src` (premultiplied, as `color.premultiply` gives it) with `SrcOver` over the pixels of `area` through a
+  /// coverage mask `width` wide whose top-left pixel lands on (`left`, `top`): the same bytes as `blend_cover` of
+  /// each pixel with its coverage, without the work it repeats per run. `area` lies inside the mask.
+  fn blend_mask(mut self, area: view geom.Rect, data: view List<UInt8>, left: Int, top: Int, width: Int, src: view color.Color) {
+    let r = area.intersect(self.bounds())
+    if r.is_empty() { return }
+    // the source scaled by the coverage `level`, recomputed only when the coverage changes
+    var level = 0
+    var sr = 0
+    var sg = 0
+    var sb = 0
+    var sa = 0
+    for y in r.top..r.bottom {
+      var at = (y - top) * width + r.left - left
+      var o = (y * self.width + r.left) * 4
+      for _ in r.left..r.right {
+        let c = data.at(at).to_int()
+        if c != 0 {
+          if c != level {
+            level = c
+            if c == 255 {
+              sr = src.r
+              sg = src.g
+              sb = src.b
+              sa = src.a
+            } else {
+              sr = color.div255(src.r * c)
+              sg = color.div255(src.g * c)
+              sb = color.div255(src.b * c)
+              sa = color.div255(src.a * c)
+            }
+          }
+          if sa == 255 {
+            self.pixels.set(o, sr.to_uint8())
+            self.pixels.set(o + 1, sg.to_uint8())
+            self.pixels.set(o + 2, sb.to_uint8())
+            self.pixels.set(o + 3, 255u8)
+          } else if sa != 0 {
+            // a premultiplied source never passes 255 here: each channel is at most sa
+            let keep = 255 - sa
+            self.pixels.set(o, (sr + color.div255(self.pixels.at(o).to_int() * keep)).to_uint8())
+            self.pixels.set(o + 1, (sg + color.div255(self.pixels.at(o + 1).to_int() * keep)).to_uint8())
+            self.pixels.set(o + 2, (sb + color.div255(self.pixels.at(o + 2).to_int() * keep)).to_uint8())
+            self.pixels.set(o + 3, (sa + color.div255(self.pixels.at(o + 3).to_int() * keep)).to_uint8())
+          }
+        }
+        at = at + 1
         o = o + 4
       }
     }

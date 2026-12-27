@@ -436,6 +436,14 @@ impl Canvas {
     var scratch = List<UInt8>.new()
     var drawn = 0
     var t = self.target.pop()
+    // one color, no clip mask and the usual mode: the glyph masks go straight to the surface
+    var over = false
+    match p.blend {
+      SrcOver => { over = true }
+      _ => { }
+    }
+    let plain = over && !p.has_shader() && !span.masked(self.masks)
+    let ink = color.premultiply(p.color)
     let base_x = geom.clamp_coord(x) * 256
     for i in 0..lay.glyphs.len() {
       let q = math.div_floor(base_x + lay.xs.at(i) + 32, 64)
@@ -455,6 +463,10 @@ impl Canvas {
       let region = geom.Rect { left: left, top: top, right: left + m.width, bottom: top + m.height }.intersect(self.clip)
       if region.is_empty() { continue }
       drawn = drawn + 1
+      if plain {
+        t.blend_mask(region, m.data, left, top, m.width, ink)
+        continue
+      }
       for row in region.top..region.bottom {
         let base = (row - top) * m.width - left
         var start = region.left

@@ -1,0 +1,57 @@
+// mode: run
+// `draw_text` takes a short path for one color without clip mask: `Surface.blend_mask`. Its bytes are those of
+// `blend_cover` pixel by pixel, for every coverage, over every destination.
+import blend
+import color
+import geom
+import surface
+
+fn base() -> surface.Surface {
+  var s = surface.surface(19, 18).unwrap()
+  for y in 0..18 {
+    for x in 0..19 {
+      let a = (x * 41 + y * 13) % 256
+      let c = color.Color { r: a * (y % 4) / 3, g: a * (x % 3) / 2, b: a / 2, a: a }
+      let _ = s.set_stored(x, y, c)
+    }
+  }
+  return move s
+}
+
+test "a coverage mask blends as blend_cover does" {
+  var mask = List<UInt8>.new()
+  // every coverage from 0 to 255, then runs of one value
+  for i in 0..320 { mask.push((if i < 256 { i } else { i / 7 * 5 % 256 }).to_uint8()) }
+  var inks = List<color.Color>.new()
+  inks.push(color.premultiply(color.rgb(20, 30, 40)))
+  inks.push(color.premultiply(color.rgb(255, 255, 255)))
+  inks.push(color.premultiply(color.rgba(200, 90, 10, 128)))
+  inks.push(color.premultiply(color.rgba(255, 0, 255, 1)))
+  inks.push(color.premultiply(color.rgba(9, 9, 9, 0)))
+  for k in 0..inks.len() {
+    let ink = inks.at(k)
+    // inside the surface, and hanging over its right and bottom edges
+    for shift in 0..2 {
+      let left = shift * 3
+      let top = shift * 4
+      let area = geom.Rect { left: left + 1, top: top, right: left + 19, bottom: top + 16 }
+      var short = base()
+      var long = base()
+      short.blend_mask(area, mask, left, top, 20, ink)
+      for y in area.top..area.bottom {
+        for x in area.left..area.right {
+          let level = mask.at((y - top) * 20 + x - left).to_int()
+          if level > 0 {
+            let one = geom.Rect { left: x, top: y, right: x + 1, bottom: y + 1 }
+            long.blend_cover(one, ink, blend.BlendMode.SrcOver, level)
+          }
+        }
+      }
+      var wrong = 0
+      for i in 0..long.pixels.len() {
+        if short.pixels.at(i) != long.pixels.at(i) { wrong = wrong + 1 }
+      }
+      assert_eq(wrong, 0)
+    }
+  }
+}
