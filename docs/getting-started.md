@@ -70,7 +70,7 @@ first. Every call returns a `Result`: `Err` means the path or the width is over 
 ## Text
 
 Text needs a TrueType font (`yolk.load_font(path)`; PostScript-outline fonts and collections are refused), a glyph
-cache (`yolk.glyph_cache(bytes)`, which owns the memory the rasterized glyphs take and drops the least recently used
+cache (`yolk.glyph_cache(max_bytes)`, which owns the memory the rasterized glyphs take and drops the least recently used
 ones when it is full) and a style. `Canvas.draw_text` takes `x` as the anchor of the alignment and `y` as the baseline
 of the first line; the paint gives the color or shader, the blend mode and the clip applies. Sizes are whole pixels,
 text must be valid UTF-8, and lines break at `\n`.

@@ -18,7 +18,7 @@
 |---|---|
 | `tests/color_geom.yx` | exact division by 255 over all 65,026 inputs, premultiply round trip, fixed point, rectangles, matrices, blend channels |
 | `tests/drawing.yx` | rectangles, lines, clip, translate, save depth, equivalences (halves equal the whole, thin line equals rectangle) |
-| `tests/golden.yx`, `tests/scenes.yx`, `tests/pathscenes.yx`, `tests/scenes3.yx`, `tests/textscenes.yx` | 81 scenes (15 of rectangles and lines, 16 of paths and strokes, 23 of gradients, clips, images and shadows, 27 of text) against `tests/golden/*.png`, tolerance 0 |
+| `tests/golden.yx`, `tests/scenes.yx`, `tests/pathscenes.yx`, `tests/scenes3.yx`, `tests/textscenes.yx`, `tests/scenes5.yx` | 88 scenes (15 of rectangles and lines, 16 of paths and strokes, 23 of gradients, clips, images and shadows, 27 of text, 7 of dashes and blend modes) against `tests/golden/*.png`, tolerance 0 |
 | `tests/paths.yx` | builder, flattening bounds, exact coverage properties (aligned rectangle equals `draw_rect`, circle symmetry, halves add up, fill rules), a 32 by 32 supersampling reference, transforms, stroke geometry |
 | `tests/png.yx` | round trips, the fixtures of another encoder, every color type and bit depth |
 | `tests/hostile.yx` | a negative test for every cap; truncated, corrupted and malicious PNG and zlib data; a decompression bomb |
@@ -29,6 +29,9 @@
 | `tests/hostile4.yx` | a negative test for every cap of phase 4 and one font for each defect in `tests/fonts/bad_*.ttf`; every truncation of two fonts; absurd positions and sizes |
 | `tests/textscenes.yx` | the 27 scenes of the text goldens (`tests/golden/t4_*.png`, listed in `tests/golden.yx`) |
 | `tests/fuzz4.yx` | deterministic fuzzing of phase 4: mutated fonts (flipped bytes, runs, truncations, extreme 16-bit fields, copied blocks) and random text |
+| `tests/scenes5.yx` | the 7 scenes of the phase 5 goldens (`tests/golden/p5_*.png`, listed in `tests/golden.yx`): the extra blend modes and dashed strokes |
+| `tests/phase5.yx` | properties of phase 5: known results of the extra blend modes, every mode keeps a valid premultiplied pixel, a dashed butt line is the sum of aligned rectangles, phase and odd patterns, a long dash is the plain stroke, dashing is deterministic |
+| `tests/hostile6.yx` | a negative test for the dash caps (bad patterns, too many dashes, extreme phases and coordinates) and deterministic fuzzing of dashes and modes |
 | `tests/jpeg.yx` | the 21 fixtures of `tests/fixtures/*.jpg` against the pixels of another decoder (`*.rgb`) at tolerance 0, `info`, gray and color, determinism, the facade (`from_jpeg`, `from_image`, `load_jpeg`), a decoded image drawn at scale one (an exact copy) and scaled |
 | `tests/hostile5.yx` | JPEG: every dimension cap, a small file claiming a large image, every header field out of range, unsupported processes, broken quantization and Huffman tables, broken scan headers and progressive bands, restart markers, the scan cap, every truncation of five baseline and two progressive files |
 | `tests/fuzz5.yx` | deterministic fuzzing of the JPEG reader: flipped bytes, runs, extreme fields, copied blocks, truncation, and every byte of a progressive scan changed in turn |

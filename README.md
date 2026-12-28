@@ -83,7 +83,7 @@ Path coordinates are 24.8 fixed point (256 units to a pixel), so curves and edge
   written for Yolk.
 - **Safety**: every input size is capped before memory is reserved (see [Limits](#limits)); arithmetic is always
   checked; hostile PNG files are refused, not crashed on.
-- **Tests**: 54 golden images compared at tolerance 0, properties (an aligned rectangle path is exactly `draw_rect`,
+- **Tests**: 31 golden images compared at tolerance 0, properties (an aligned rectangle path is exactly `draw_rect`,
   a circle is symmetric, the coverage of two halves adds up), a supersampling reference, PNG round trips, the files of
   another encoder, a negative test for every cap, a decompression bomb and deterministic fuzzing of PNG data, of
   random paths and of random gradients, clips, images and shadows with coordinates up to the largest integer. Phase 3
@@ -95,6 +95,9 @@ Path coordinates are 24.8 fixed point (256 units to a pixel), so curves and edge
   random text. Phase 3b adds 21 JPEG files written by two other encoders, each decoded byte for byte like the pixels
   another decoder gave for it, about 70 hostile cases (every cap, every header field, tables, scans, restart markers,
   every truncation of five baseline and two progressive files) and deterministic fuzzing of mutated JPEG files.
+  Phase 5 adds 7 goldens (88 in all, `p5_*`) of the extra blend modes and of dashed strokes, properties (known results
+  of the extra modes, a dashed butt line is the sum of aligned rectangles, phase and odd patterns, a long dash is the
+  plain stroke), negative tests for the dash caps and deterministic fuzzing of dashes and modes.
 
 ## JPEG
 
@@ -163,8 +166,9 @@ The reference is the mature, full-featured 2D engine this project is sized again
 
 ## API reference
 
-The full list is [docs/API.txt](docs/API.txt); every public name has a doc comment (`yerux doc src`). The facade
-`import yolk` re-exports the common names; the modules hold the rest.
+The full list is [docs/API.txt](docs/API.txt); every public name has a doc comment (`tools/check_docs.py`). Names that
+only the library's own modules use are left out of the list (see `tools/internal`). The facade `import yolk`
+re-exports the common names; the modules hold the rest.
 
 | Module | Holds |
 |---|---|
@@ -175,11 +179,11 @@ The full list is [docs/API.txt](docs/API.txt); every public name has a doc comme
 | `path` | `Path`, `PathBuilder`, `Verb`, `FillRule`, `flatten`, `check`, `rect_path`, `oval_path`, `circle_path_fixed`, `round_rect_path` |
 | `stroke` | `Stroke`, `Join`, `Cap`, `stroke`, `outline` |
 | `edge` | `EdgeList`, `edge_list`, `from_flat` |
-| `scan` | `fill`, `coverage_of` |
+| `scan` | `fill` |
 | `gradient` | `Shader`, `Stop`, `Extend`, `stop`, `linear`, `radial` |
-| `image` | `ImagePaint`, `Sampling`, `image_paint`, and the sampling loop `blit` |
-| `shadow` | `blur`, `blur_plane`, `shadow_plane` |
-| `mask`, `span` | the clip mask type and the one routine that blends a run of pixels |
+| `image` | `ImagePaint`, `Sampling`, `image_paint` |
+| `shadow` | `blur`, `blur_plane` |
+| `mask`, `span` | internal: the clip mask type and the routine that blends a run of pixels (not in API.txt) |
 | `surface` | `Surface`, `surface`, `clear`, `pixel`, `stored`, `set_stored`, `blend_rect`, `blend_cover`, `blend_pixel` |
 | `blend` | `BlendMode`, `blend_channel` |
 | `paint` | `Paint`, `paint`, `shaded`, `with_blend`, `with_width`, `with_shader` |
