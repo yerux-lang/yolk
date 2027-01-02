@@ -4,7 +4,7 @@ Yolk draws into a `Surface` and writes it as a PNG. Add the library to `yerux.to
 
 ```toml
 [dependencies]
-yolk = { git = "https://github.com/yerux-lang/yolk.git", tag = "v0.2.2" }
+yolk = { git = "https://github.com/yerux-lang/yolk.git", tag = "v0.2.3" }
 ```
 
 ## A first picture

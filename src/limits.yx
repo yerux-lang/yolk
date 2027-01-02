@@ -50,7 +50,11 @@ pub const MIN_GLYPH_CACHE_BYTES: Int = 1052672
 /// Bytes charged to the cache for every entry besides its mask (the slot, its links and its key).
 pub const GLYPH_ENTRY_OVERHEAD: Int = 128
 /// Largest table of a font file, in bytes.
-pub const MAX_FONT_TABLE_BYTES: Int = 16777216
+pub const MAX_FONT_TABLE_BYTES: Int = 33554432
+/// Largest number of faces of a font collection that `parse_face` reaches.
+pub const MAX_COLLECTION_FACES: Int = 64
+/// Largest number of fallbacks of one font.
+pub const MAX_FALLBACK_FONTS: Int = 8
 /// Largest number of tables in a font file directory.
 pub const MAX_FONT_TABLES: Int = 64
 /// Largest number of glyphs of a font (the field that counts them has 16 bits).

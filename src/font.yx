@@ -33,7 +33,11 @@ pub struct Font {
   cmap_count: Int,
   kern: Int,
   kern_pairs: Int,
+  fallbacks: List<Font>,
 }
+
+// a glyph of the fallback `k`, from 1, is the number `k * FACE + glyph`
+const FACE: Int = 65536
 
 /// The points of one glyph in font units, y up. Point `i` is on the curve when `on[i]` is true; `ends[k]` is the
 /// index of the last point of contour `k`.
@@ -96,17 +100,37 @@ fn need(t: view Table, name: view String) -> Result<Int, String> {
 /// `limits.MAX_FONT_TABLE_BYTES`, has more than `limits.MAX_FONT_TABLES` tables or two with one name, or has a
 /// head, maxp, hhea, hmtx, loca, cmap or kern table that is inconsistent. A font with no usable character map or a
 /// kern table of an unknown kind is not refused for the kern table: kerning is simply absent.
-pub fn parse(bytes: view [UInt8]) -> Result<Font, String> {
+pub fn parse(bytes: view [UInt8]) -> Result<Font, String> { return parse_at(bytes, 0) }
+
+/// Parse face `index` of a TrueType collection (a `.ttc` file), or of a plain font, which has only face 0. The same
+/// checks as `parse` apply to the face.
+pub fn parse_face(bytes: view [UInt8], index: Int) -> Result<Font, String> {
+  let n = bytes.len()
+  if n > limits.MAX_FONT_BYTES { return Err("font file above {limits.MAX_FONT_BYTES} bytes") }
+  if n >= 12 && u32(bytes, 0) == tag(116, 116, 99, 102) {
+    let faces = u32(bytes, 8)
+    if index < 0 || index >= faces || index >= limits.MAX_COLLECTION_FACES { return Err("the collection has no face {index}") }
+    if !have(n, 12 + 4 * index, 4) { return Err("collection header runs past the end of the file") }
+    let base = u32(bytes, 12 + 4 * index)
+    if base < 12 || !have(n, base, 12) { return Err("face {index} lies outside the file") }
+    return parse_at(bytes, base)
+  }
+  if index != 0 { return Err("a font file that is not a collection has only face 0") }
+  return parse_at(bytes, 0)
+}
+
+// The font whose table directory starts at `base`; the offsets of its tables count from the start of the file.
+fn parse_at(bytes: view [UInt8], base: Int) -> Result<Font, String> {
   let n = bytes.len()
   if n > limits.MAX_FONT_BYTES { return Err("font file above {limits.MAX_FONT_BYTES} bytes") }
   if n < 12 { return Err("font file shorter than a table directory") }
-  let version = u32(bytes, 0)
+  let version = u32(bytes, base)
   if version == tag(79, 84, 84, 79) { return Err("fonts with PostScript outlines are not supported") }
   if version == tag(116, 116, 99, 102) { return Err("font collections are not supported") }
   if version != 65536 && version != tag(116, 114, 117, 101) { return Err("not a TrueType font (version {version})") }
-  let count = u16(bytes, 4)
+  let count = u16(bytes, base + 4)
   if count < 1 || count > limits.MAX_FONT_TABLES { return Err("font has {count} tables, expected 1 to {limits.MAX_FONT_TABLES}") }
-  if !have(n, 12, 16 * count) { return Err("table directory runs past the end of the file") }
+  if !have(n, base + 12, 16 * count) { return Err("table directory runs past the end of the file") }
   var head = missing()
   var maxp = missing()
   var hhea = missing()
@@ -117,7 +141,7 @@ pub fn parse(bytes: view [UInt8]) -> Result<Font, String> {
   var kern = missing()
   var seen = List<Int>.new()
   for i in 0..count {
-    let at = 12 + 16 * i
+    let at = base + 12 + 16 * i
     let name = tag_at(bytes, at)
     let off = u32(bytes, at + 8)
     let len = u32(bytes, at + 12)
@@ -180,7 +204,7 @@ pub fn parse(bytes: view [UInt8]) -> Result<Font, String> {
   }
   var copy = List<UInt8>.new()
   for i in 0..n { copy.push(bytes[i]) }
-  let id = hash.crc32_bytes(copy)
+  let id = (hash.crc32_bytes(copy) + base) % 4294967296
   return Ok(Font {
     data: move copy,
     id: id,
@@ -201,6 +225,7 @@ pub fn parse(bytes: view [UInt8]) -> Result<Font, String> {
     cmap_count: cmap_found.count,
     kern: kern_at,
     kern_pairs: kern_pairs,
+    fallbacks: List<Font>.new(),
   })
 }
 
@@ -329,6 +354,14 @@ pub fn load(path: view String) -> Result<Font, String> {
   return parse(bytes)
 }
 
+/// `parse_face` of the file at `path`.
+pub fn load_face(path: view String, index: Int) -> Result<Font, String> {
+  let size = fs.file_size(path).map_err(|e| e.show())?
+  if size > limits.MAX_FONT_BYTES { return Err("font file above {limits.MAX_FONT_BYTES} bytes") }
+  let bytes = fs.read_bytes(path).map_err(|e| e.show())?
+  return parse_face(bytes, index)
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // lookups
 
@@ -348,6 +381,24 @@ impl Font {
   /// The number of glyphs.
   fn glyphs(view self) -> Int { return self.glyph_count }
 
+  /// Draw with `other` the characters this font lacks, up to `limits.MAX_FALLBACK_FONTS` of them; the fallbacks of
+  /// `other` are not used. Sizes, advances and outlines of `other` are brought to the units of this font, whose line
+  /// metrics stay.
+  fn add_fallback(mut self, other: Font) -> Result<Int, String> {
+    if self.fallbacks.len() >= limits.MAX_FALLBACK_FONTS { return Err("a font takes at most {limits.MAX_FALLBACK_FONTS} fallbacks") }
+    // another chain of fonts, another name for the glyph cache
+    self.id = (self.id * 31 + other.id + 1) % 4294967296
+    self.fallbacks.push(move other)
+    return Ok(self.fallbacks.len())
+  }
+
+  /// Internal. A length of the fallback `face` in the units of this font.
+  fn scaled(view self, face: Int, length: Int) -> Int {
+    let em = self.fallbacks.at(face).units_per_em
+    let half = if length < 0 { 0 - em / 2 } else { em / 2 }
+    return (length * self.units_per_em + half) / em
+  }
+
   /// A number that tells fonts apart (the CRC-32 of the file); the glyph cache keys on it.
   fn identity(view self) -> Int { return self.id }
 
@@ -356,7 +407,21 @@ impl Font {
 
   /// The glyph of a Unicode code point, or 0 (the missing glyph) when the font has none or `cp` is not a scalar
   /// value.
+  ///
+  /// A code point this font lacks is looked for in its fallbacks, in the order they were added; the number then says
+  /// which one as well, and `advance`, `kerning`, `has_outline` and `outline` take it as any other.
   fn glyph_index(view self, cp: Int) -> Int {
+    let own = self.own_glyph(cp)
+    if own != 0 { return own }
+    for i in 0..self.fallbacks.len() {
+      let found = self.fallbacks.at(i).own_glyph(cp)
+      if found != 0 { return (i + 1) * FACE + found }
+    }
+    return 0
+  }
+
+  /// Internal. The glyph of a code point in this font alone, 0 when it has none.
+  fn own_glyph(view self, cp: Int) -> Int {
     if cp < 0 || cp > 1114111 { return 0 }
     if cp >= 55296 && cp <= 57343 { return 0 }
     var g = 0
@@ -418,6 +483,10 @@ impl Font {
 
   /// The horizontal advance of `glyph` in font units; a glyph the font does not have gets the advance of glyph 0.
   fn advance(view self, glyph: Int) -> Int {
+    if glyph >= FACE && glyph / FACE <= self.fallbacks.len() {
+      let face = glyph / FACE - 1
+      return self.scaled(face, self.fallbacks.at(face).advance(glyph % FACE))
+    }
     var g = glyph
     if g < 0 || g >= self.glyph_count { g = 0 }
     if g >= self.metrics_count { g = self.metrics_count - 1 }
@@ -427,6 +496,12 @@ impl Font {
   /// The kerning between two glyphs in font units (usually negative: the pair moves closer), 0 when the font has
   /// none for the pair.
   fn kerning(view self, left: Int, right: Int) -> Int {
+    if left >= FACE || right >= FACE {
+      // only two glyphs of one fallback have a pair to look up
+      if left / FACE != right / FACE || left / FACE > self.fallbacks.len() { return 0 }
+      let face = left / FACE - 1
+      return self.scaled(face, self.fallbacks.at(face).kerning(left % FACE, right % FACE))
+    }
     if self.kern_pairs == 0 || left < 0 || right < 0 || left > 65535 || right > 65535 { return 0 }
     let key = left * 65536 + right
     var lo = 0
@@ -448,6 +523,9 @@ impl Font {
 
   /// True when `glyph` has data in glyf (a space has none and draws nothing).
   fn has_outline(view self, glyph: Int) -> Bool {
+    if glyph >= FACE && glyph / FACE <= self.fallbacks.len() {
+      return self.fallbacks.at(glyph / FACE - 1).has_outline(glyph % FACE)
+    }
     if glyph < 0 || glyph >= self.glyph_count { return false }
     return self.loca_at(glyph + 1) > self.loca_at(glyph)
   }
@@ -473,6 +551,15 @@ impl Font {
   /// `limits.MAX_COMPOSITE_PARTS` components, for a component placed by matching points (not supported) and for a
   /// coordinate outside the range of a 16-bit font unit.
   fn outline(view self, glyph: Int) -> Result<Outline, String> {
+    if glyph >= FACE && glyph / FACE <= self.fallbacks.len() {
+      let face = glyph / FACE - 1
+      var found = self.fallbacks.at(face).outline(glyph % FACE)?
+      for i in 0..found.xs.len() {
+        found.xs.set(i, self.scaled(face, found.xs.at(i)))
+        found.ys.set(i, self.scaled(face, found.ys.at(i)))
+      }
+      return Ok(move found)
+    }
     if glyph < 0 || glyph >= self.glyph_count { return Err("glyph {glyph} outside the font") }
     var out = empty_outline()
     var parts = Parts { seen: 0 }

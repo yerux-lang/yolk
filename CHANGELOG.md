@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.3
+
+- `Font.add_fallback(other)` draws with `other` the characters a font lacks: layout, measuring and drawing take them
+  as any other, in the units and line metrics of the first font.
+- `load_font_face(path, index)` and `parse_font_face` read a face of a TrueType collection (`.ttc`).
+- A font table may be 32 MiB (`MAX_FONT_TABLE_BYTES`), for the glyphs of a large Chinese font.
+
 ## 0.2.2
 
 - Performance: `draw_text` with one color, no clip mask and source-over blends the glyph masks straight into the

@@ -80,6 +80,7 @@ edge: EdgeList.fn len(view self) -> Int
 edge: fn edge_list(clip: view geom.Rect) -> EdgeList
 edge: fn from_flat(f: view path.Flat, clip: view geom.Rect, dx: Int, dy: Int) -> Result<EdgeList, String>
 edge: struct EdgeList
+font: Font.fn add_fallback(mut self, other: Font) -> Result<Int, String>
 font: Font.fn advance(view self, glyph: Int) -> Int
 font: Font.fn ascender(view self) -> Int
 font: Font.fn descender(view self) -> Int
@@ -93,9 +94,13 @@ font: Font.fn has_outline(view self, glyph: Int) -> Bool
 font: Font.fn identity(view self) -> Int
 font: Font.fn kerning(view self, left: Int, right: Int) -> Int
 font: Font.fn outline(view self, glyph: Int) -> Result<Outline, String>
+font: Font.fn own_glyph(view self, cp: Int) -> Int
+font: Font.fn scaled(view self, face: Int, length: Int) -> Int
 font: fn empty_outline() -> Outline
 font: fn load(path: view String) -> Result<Font, String>
+font: fn load_face(path: view String, index: Int) -> Result<Font, String>
 font: fn parse(bytes: view [UInt8]) -> Result<Font, String>
+font: fn parse_face(bytes: view [UInt8], index: Int) -> Result<Font, String>
 font: struct Font
 font: struct Outline
 geom: Matrix.fn apply(view self, p: view Point) -> Point
@@ -170,6 +175,7 @@ limits: const MAX_BLUR_PIXELS: Int
 limits: const MAX_BLUR_RADIUS: Int
 limits: const MAX_CLIP_MASK_BYTES: Int
 limits: const MAX_CMAP_GROUPS: Int
+limits: const MAX_COLLECTION_FACES: Int
 limits: const MAX_COMPOSITE_DEPTH: Int
 limits: const MAX_COMPOSITE_PARTS: Int
 limits: const MAX_COORD: Int
@@ -178,6 +184,7 @@ limits: const MAX_DASH_ENTRIES: Int
 limits: const MAX_DASH_PIECES: Int
 limits: const MAX_DASH_STEPS: Int
 limits: const MAX_DECODED_PIXELS: Int
+limits: const MAX_FALLBACK_FONTS: Int
 limits: const MAX_FLATTENED_EDGES: Int
 limits: const MAX_FONT_BYTES: Int
 limits: const MAX_FONT_GLYPHS: Int
@@ -310,6 +317,7 @@ yolk: fn image_paint() -> ImagePaint
 yolk: fn jpeg_info(bytes: view [UInt8]) -> Result<JpegInfo, String>
 yolk: fn linear_gradient(x0: Int, y0: Int, x1: Int, y1: Int, stops: view [Stop], extend: Extend) -> Result<Shader, String>
 yolk: fn load_font(path: view String) -> Result<Font, String>
+yolk: fn load_font_face(path: view String, index: Int) -> Result<Font, String>
 yolk: fn load_image(path: view String) -> Result<Surface, String>
 yolk: fn load_jpeg(path: view String) -> Result<Surface, String>
 yolk: fn load_png(path: view String) -> Result<Surface, String>
@@ -317,6 +325,7 @@ yolk: fn measure_text(f: view Font, s: view String, st: view TextStyle) -> Resul
 yolk: fn new_surface(width: Int, height: Int) -> Result<Surface, String>
 yolk: fn paint(c: Color) -> Paint
 yolk: fn parse_font(bytes: view [UInt8]) -> Result<Font, String>
+yolk: fn parse_font_face(bytes: view [UInt8], index: Int) -> Result<Font, String>
 yolk: fn radial_gradient(cx: Int, cy: Int, radius: Int, stops: view [Stop], extend: Extend) -> Result<Shader, String>
 yolk: fn rect(left: Int, top: Int, right: Int, bottom: Int) -> Rect
 yolk: fn rgb(r: Int, g: Int, b: Int) -> Color

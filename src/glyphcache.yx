@@ -64,7 +64,7 @@ pub fn glyph_cache(max_bytes: Int) -> Result<GlyphCache, String> {
   })
 }
 
-// the part of the key that is not the font: glyph (16 bits), size (10 bits) and quarter (2 bits)
+// the part of the key that is not the font: glyph (with its fallback, 20 bits), size (10 bits) and quarter (2 bits)
 fn key_of(glyph: Int, size: Int, sub: Int) -> Int { return (glyph * 1024 + size) * 4 + sub }
 
 fn bucket_of(font_id: Int, key: Int) -> Int { return ((font_id % 1048573) * 1000003 + key * 7919) % BUCKETS }
@@ -145,7 +145,8 @@ impl GlyphCache {
   /// recent ones are dropped until the charge fits the cap). The mask is `masks[slot]`; it stays valid until the next
   /// call. Fails like `glyph.rasterize`.
   fn get(mut self, f: view font.Font, glyph_id: Int, size: Int, sub: Int) -> Result<Int, String> {
-    if glyph_id < 0 || glyph_id > 65535 { return Err("glyph {glyph_id} outside the font") }
+    // 16 bits in the font, and above them which of its fallbacks the glyph comes from
+    if glyph_id < 0 || glyph_id >= 65536 * (limits.MAX_FALLBACK_FONTS + 1) { return Err("glyph {glyph_id} outside the font") }
     if size < 1 || size > limits.MAX_FONT_SIZE { return Err("font size {size} outside 1..={limits.MAX_FONT_SIZE}") }
     if sub < 0 || sub > 3 { return Err("sub-pixel position {sub} outside 0..=3") }
     let id = f.identity()

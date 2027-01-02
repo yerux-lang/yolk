@@ -40,7 +40,7 @@ import text
 import std.fs
 
 /// The version of the library.
-pub fn version() -> String { return String.from("0.2.2") }
+pub fn version() -> String { return String.from("0.2.3") }
 
 /// The size, components and kind of a JPEG file; see `codec_jpeg.info`.
 pub type JpegInfo = codec_jpeg.JpegInfo
@@ -180,6 +180,12 @@ pub fn load_font(path: view String) -> Result<Font, String> { return font.load(p
 
 /// Parse a TrueType font held in memory; see `font.parse`.
 pub fn parse_font(bytes: view [UInt8]) -> Result<Font, String> { return font.parse(bytes) }
+
+/// Face `index` of a TrueType collection held in memory; see `font.parse_face`.
+pub fn parse_font_face(bytes: view [UInt8], index: Int) -> Result<Font, String> { return font.parse_face(bytes, index) }
+
+/// Read and parse face `index` of the collection or font at `path`.
+pub fn load_font_face(path: view String, index: Int) -> Result<Font, String> { return font.load_face(path, index) }
 
 /// A glyph cache that holds at most `max_bytes` bytes; see `glyphcache.glyph_cache`.
 pub fn glyph_cache(max_bytes: Int) -> Result<GlyphCache, String> { return glyphcache.glyph_cache(max_bytes) }

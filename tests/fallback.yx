@@ -1,0 +1,66 @@
+import font
+import yolk
+import text as measuring
+import std.fs
+
+fn load_bytes(name: Text) -> List<UInt8> { return fs.read_bytes("tests/fonts/{name}.ttf").unwrap() }
+
+// a collection of one face: the header, then the font with its table offsets moved by the header's length
+fn collection(name: Text) -> List<UInt8> {
+  let face = load_bytes(name)
+  var out = List<UInt8>.new()
+  for b in [116, 116, 99, 102, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 16] { out.push(b.to_uint8()) }
+  for i in 0..face.len() { out.push(face.at(i)) }
+  let tables = face.at(4).to_int() * 256 + face.at(5).to_int()
+  for t in 0..tables {
+    let at = 16 + 12 + 16 * t + 8
+    var offset = 0
+    for k in 0..4 { offset = offset * 256 + out.at(at + k).to_int() }
+    offset = offset + 16
+    for k in 0..4 {
+      let shift = [16777216, 65536, 256, 1]
+      out.set(at + k, (offset / shift[k] % 256).to_uint8())
+    }
+  }
+  return move out
+}
+
+test "a face of a collection parses, and no other" {
+  let data = collection("sans-subset")
+  assert(font.parse(data).is_err())
+  let face = font.parse_face(data, 0).unwrap()
+  let plain = font.parse(load_bytes("sans-subset")).unwrap()
+  assert(face.glyphs() == plain.glyphs() && face.glyph_index(65) == plain.glyph_index(65))
+  assert(font.parse_face(data, 1).is_err())
+  assert(font.parse_face(load_bytes("tiny"), 1).is_err())
+  assert(font.parse_face(load_bytes("tiny"), 0).is_ok())
+}
+
+test "a fallback draws what the font lacks, in the units of the font" {
+  var first = font.parse(load_bytes("tiny")).unwrap()
+  let second = font.parse(load_bytes("sans-subset")).unwrap()
+  // a letter the first font lacks and the second has
+  var lacking = 0
+  for cp in 33..127 {
+    if lacking == 0 && !first.has_glyph(cp) && second.has_glyph(cp) { lacking = cp }
+  }
+  assert(lacking != 0)
+  let before = first.identity()
+  let _ = first.add_fallback(font.parse(load_bytes("sans-subset")).unwrap()).unwrap()
+  assert(first.identity() != before && first.has_glyph(lacking))
+  let glyph = first.glyph_index(lacking)
+  let own = second.glyph_index(lacking)
+  assert(glyph >= 65536 && glyph % 65536 == own)
+  let expected = (second.advance(own) * first.em() + second.em() / 2) / second.em()
+  assert(first.advance(glyph) == expected)
+  assert(first.has_outline(glyph) == second.has_outline(own))
+  assert(first.outline(glyph).unwrap().xs.len() == second.outline(own).unwrap().xs.len())
+  // measured and drawn as any text
+  var word = String.new()
+  word.push_char(Char.from_int(lacking))
+  let size = measuring.measure(first, word, yolk.text_style(20)).unwrap()
+  assert(size.width > 0)
+  var canvas = yolk.canvas(yolk.new_surface(40, 40).unwrap())
+  var cache = yolk.glyph_cache(2097152).unwrap()
+  assert(canvas.draw_text(first, cache, word, 4, 30, yolk.text_style(20), yolk.paint(yolk.black())).unwrap() == 1)
+}

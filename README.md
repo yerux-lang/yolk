@@ -11,14 +11,14 @@ Yerux 3.2.7 or newer. New here? Read [Getting started](docs/getting-started.md);
 [API](docs/API.txt) · [Stability](docs/STABILITY.md) · [Benchmarks](docs/BENCHMARKS.md) · [Testing](docs/testing.md) ·
 [Coverage](docs/COVERAGE.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
 
-Status: **0.2.2 (phases 1 to 4 and 3b, plus dashes and more blend modes; see the [changelog](CHANGELOG.md)).** Surfaces, colors,
+Status: **0.2.3 (phases 1 to 4 and 3b, plus dashes and more blend modes; see the [changelog](CHANGELOG.md)).** Surfaces, colors,
 rectangles, lines, clipping by rectangle and by path, PNG reading and writing, JPEG reading (baseline and progressive),
 anti-aliased paths with curves, fills and strokes, linear and radial gradients, scaled and transformed images, soft
 shadows and text in TrueType fonts work and are tested. The window of Yonder (phase 5) comes next (see the table below).
 
 ```toml
 [dependencies]
-yolk = { git = "https://github.com/yerux-lang/yolk.git", tag = "v0.2.2" }
+yolk = { git = "https://github.com/yerux-lang/yolk.git", tag = "v0.2.3" }
 ```
 
 ```yerux
@@ -155,7 +155,7 @@ The reference is the mature, full-featured 2D engine this project is sized again
 | PNG decode and encode | yes | 1 |
 | JPEG decode | yes: baseline, extended sequential and progressive Huffman, 8-bit, gray and YCbCr (or RGB by the Adobe flag), any sampling factors, restart intervals; not arithmetic coding, lossless, 12-bit, CMYK, EXIF orientation or color profiles (see [JPEG](#jpeg)) | 3b |
 | WebP, GIF, BMP, ICO, AVIF, JPEG encode | no, by design | none |
-| TrueType reading, glyph outlines, glyph cache | yes: strict reader (cmap 4 and 12, simple and composite glyphs, kern), outlines through the path rasterizer, a cache with a hard byte cap and LRU eviction; no PostScript outlines, collections or variable fonts | 4 |
+| TrueType reading, glyph outlines, glyph cache | yes: strict reader (cmap 4 and 12, simple and composite glyphs, kern), outlines through the path rasterizer, a cache with a hard byte cap and LRU eviction; collections by face, fallback fonts for the characters a font lacks; no PostScript outlines or variable fonts | 4 |
 | Text shaping | basic only: one code point is one glyph, advances and pair kerning (`kern`; no `GPOS`), strict UTF-8, line breaks, alignment, ellipsis | 4 |
 | Hinting, complex scripts, bidirectional text | no, by design | none |
 | Color management and ICC profiles | no, sRGB only | none |
