@@ -7,6 +7,15 @@ Version 1.1, copied below. This file is a Modified Version in the sense of the l
 Reserved Font Name: it carries no name table and Yolk does not present it under that name. The tests and
 documentation of Yolk call it "the test font".
 
+tests/fonts/cjk-subset.otf and tests/fonts/cjk2-subset.otf
+
+A few characters of Noto Sans CJK SC Regular (face 2 of NotoSansCJK-Regular.ttc, as packaged by Debian in
+fonts-noto-cjk for the first, as shipped with Android 15 for the second, which has CFF2 outlines), made with
+tools/make_cjk_subset.py, with names and layout tables removed. Source: https://github.com/notofonts/noto-cjk,
+licensed under the SIL Open Font License, Version 1.1, copied below. These files are Modified Versions and do not
+use the Reserved Font Name.
+
+Copyright 2014-2021 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source'.
 Copyright (c) 2010 Google Corporation with Reserved Font Arimo, Tinos and Cousine.
 Copyright (c) 2012 Red Hat, Inc. with Reserved Font Name Liberation.
 

@@ -65,6 +65,20 @@ pub const MAX_GLYPH_POINTS: Int = 8192
 pub const MAX_COMPOSITE_DEPTH: Int = 6
 /// Largest number of components visited while loading one glyph, nested ones included.
 pub const MAX_COMPOSITE_PARTS: Int = 128
+/// Largest number of entries of one INDEX of a CFF or CFF2 table.
+pub const MAX_CFF_INDEX_ENTRIES: Int = 65536
+/// Largest number of font dictionaries of a CFF or CFF2 table.
+pub const MAX_CFF_FONT_DICTS: Int = 256
+/// Operands a CFF charstring may hold at once.
+pub const MAX_CFF_STACK: Int = 48
+/// Operands a CFF2 charstring, or a dictionary, may hold at once.
+pub const MAX_CFF2_STACK: Int = 513
+/// Deepest nesting of charstring subroutines.
+pub const MAX_SUBR_DEPTH: Int = 10
+/// Largest number of numbers and operators run for one glyph, subroutines included.
+pub const MAX_CHARSTRING_STEPS: Int = 65536
+/// Largest number of stem hints of one glyph.
+pub const MAX_STEM_HINTS: Int = 96
 /// Largest number of groups of a format 12 character map.
 pub const MAX_CMAP_GROUPS: Int = 65536
 /// Largest font size, in pixels.

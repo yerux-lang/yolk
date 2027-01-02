@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- OpenType fonts with PostScript outlines (`CFF ` and `CFF2` tables) are read, alone or as faces of a `.ttc`, so
+  Noto CJK as Linux and Android ship it draws. Of a variable CFF2 font only the default instance is drawn.
+- `font.Outline` has a new field, `cubic`: true when the off-curve points are the control points of cubic curves.
+  Code that builds an `Outline` by hand has to name it.
+
 ## 0.2.3
 
 - `Font.add_fallback(other)` draws with `other` the characters a font lacks: layout, measuring and drawing take them

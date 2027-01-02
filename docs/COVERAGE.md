@@ -31,7 +31,7 @@ Legend: **done** works and is tested; **partial** works within the limits writte
 | Transforms | Matrix on paths (translate, scale, rotate, skew, concat), on images | done | |
 | | Matrix on the canvas (rectangles, lines, text use whole-pixel translation only) | partial | transform the path first |
 | | Perspective | absent | by design |
-| Text | TrueType reading (cmap 4 and 12, simple and composite glyphs, kern), outlines through the path rasterizer, glyph cache | done | no hinting |
+| Text | TrueType and OpenType reading (cmap 4 and 12, simple and composite glyphs, CFF and CFF2, kern), outlines through the path rasterizer, glyph cache | done | no hinting |
 | | Layout: strict UTF-8, line breaks, alignment, box width and ellipsis, quarter-pixel placement | done | |
 | | Shaping | partial | one code point is one glyph, advances and pair kerning; no GPOS, ligatures, complex scripts or bidirectional text |
 | | PostScript outlines, collections, variable fonts, color fonts, font fallback, wrapping | absent | |

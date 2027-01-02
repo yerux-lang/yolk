@@ -173,6 +173,11 @@ image: struct ImagePaint
 limits: const GLYPH_ENTRY_OVERHEAD: Int
 limits: const MAX_BLUR_PIXELS: Int
 limits: const MAX_BLUR_RADIUS: Int
+limits: const MAX_CFF2_STACK: Int
+limits: const MAX_CFF_FONT_DICTS: Int
+limits: const MAX_CFF_INDEX_ENTRIES: Int
+limits: const MAX_CFF_STACK: Int
+limits: const MAX_CHARSTRING_STEPS: Int
 limits: const MAX_CLIP_MASK_BYTES: Int
 limits: const MAX_CMAP_GROUPS: Int
 limits: const MAX_COLLECTION_FACES: Int
@@ -207,8 +212,10 @@ limits: const MAX_PATH_POINTS: Int
 limits: const MAX_PATH_VERBS: Int
 limits: const MAX_PNG_BYTES: Int
 limits: const MAX_SAVE_DEPTH: Int
+limits: const MAX_STEM_HINTS: Int
 limits: const MAX_STROKE_POINTS: Int
 limits: const MAX_STROKE_WIDTH: Int
+limits: const MAX_SUBR_DEPTH: Int
 limits: const MAX_SURFACE_PIXELS: Int
 limits: const MAX_SURFACE_SIDE: Int
 limits: const MAX_TEXT_BYTES: Int

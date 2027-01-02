@@ -64,8 +64,8 @@ test "a table directory or a table that lies outside the file is refused" {
   refuses("bad_table_offset", "outside the file")
 }
 
-test "a font that is not TrueType, or lacks a table, is refused" {
-  refuses("bad_postscript", "PostScript")
+test "a font of the wrong kind, or lacking a table, is refused" {
+  refuses("bad_postscript", "no CFF")
   refuses("bad_collection", "collections")
   refuses("bad_no_hmtx", "no hmtx")
   refuses("bad_upem", "units per em")

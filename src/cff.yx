@@ -1,0 +1,673 @@
+// cff: a strict reader of PostScript glyph outlines, the CFF and CFF2 tables of an OpenType font. `parse` verifies
+// once what every glyph goes through (headers, the dictionaries, the offsets of every INDEX and the map from glyphs
+// to font dictionaries); `glyph` then interprets the charstring of one glyph into cubic contours, with every read
+// kept inside its INDEX entry, the subroutine nesting, the operand stack, the number of operations, the points and
+// the coordinates all capped. Hints are counted (the hint masks depend on the count) and otherwise ignored. A CFF2
+// font with variations is drawn at its default instance: `blend` keeps the default values and drops the deltas.
+// The arithmetic operators of Type 2 and the accented-character form of `endchar` are refused. FontMatrix is not
+// read: OpenType measures charstrings in the units of head.
+import limits
+import std.math as math
+
+// an INDEX: `count` objects, object `i` between `base + offset(i)` and `base + offset(i + 1)` of the file
+struct Index { count: Int, off_size: Int, offsets: Int, base: Int, end: Int }
+
+fn no_index() -> Index { return Index { count: 0, off_size: 1, offsets: 0, base: 0, end: 0 } }
+
+struct Bytes { at: Int, length: Int }
+
+/// What `parse` verified of one CFF or CFF2 table. `version` is 1 or 2, or 0 for a font with neither.
+pub struct Cff {
+  version: Int,
+  charstrings: Index,
+  globals: Index,
+  locals: List<Index>,
+  vsindexes: List<Int>,
+  regions: List<Int>,
+  select_at: Int,
+  select_format: Int,
+  select_ranges: Int,
+}
+
+/// The value of a font that has no CFF table.
+pub fn none() -> Cff {
+  return Cff {
+    version: 0,
+    charstrings: no_index(),
+    globals: no_index(),
+    locals: List<Index>.new(),
+    vsindexes: List<Int>.new(),
+    regions: List<Int>.new(),
+    select_at: 0,
+    select_format: 0,
+    select_ranges: 0,
+  }
+}
+
+/// The contours of one glyph in font units, y up: on-curve points, and pairs of off-curve cubic control points.
+pub struct Contours { xs: List<Int>, ys: List<Int>, on: List<Bool>, ends: List<Int> }
+
+// true when `n` bytes starting at `at` lie before `end`
+fn have(at: Int, n: Int, end: Int) -> Bool { return at >= 0 && n >= 0 && at <= end && n <= end - at }
+
+// `n` bytes at `at` as a big-endian number; 0 outside the file
+fn be(b: view [UInt8], at: Int, n: Int) -> Int {
+  if !have(at, n, b.len()) { return 0 }
+  var v = 0
+  for i in 0..n { v = v * 256 + b[at + i].to_int() }
+  return v
+}
+
+fn signed(v: Int, half: Int) -> Int {
+  if v >= half { return v - 2 * half }
+  return v
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// INDEX
+
+// The INDEX at `at`, which must end before `end`; its count has 2 bytes in CFF and 4 in CFF2.
+fn read_index(b: view [UInt8], at: Int, end: Int, wide: Bool) -> Result<Index, String> {
+  let head = if wide { 4 } else { 2 }
+  if !have(at, head, end) { return Err("CFF index runs past the table") }
+  let count = be(b, at, head)
+  if count == 0 { return Ok(Index { count: 0, off_size: 1, offsets: 0, base: 0, end: at + head }) }
+  if count > limits.MAX_CFF_INDEX_ENTRIES { return Err("CFF index has {count} entries, above {limits.MAX_CFF_INDEX_ENTRIES}") }
+  if !have(at + head, 1, end) { return Err("CFF index runs past the table") }
+  let size = be(b, at + head, 1)
+  if size < 1 || size > 4 { return Err("CFF index offsets of {size} bytes") }
+  let offsets = at + head + 1
+  if !have(offsets, (count + 1) * size, end) { return Err("CFF index offsets run past the table") }
+  let base = offsets + (count + 1) * size - 1
+  var previous = be(b, offsets, size)
+  if previous != 1 { return Err("CFF index does not start at offset 1") }
+  for i in 1..count + 1 {
+    let v = be(b, offsets + i * size, size)
+    if v < previous { return Err("CFF index offsets decrease") }
+    previous = v
+  }
+  if !have(base, previous, end) { return Err("CFF index data runs past the table") }
+  return Ok(Index { count: count, off_size: size, offsets: offsets, base: base, end: base + previous })
+}
+
+// object `i` of a validated index, `i` inside it
+fn entry(b: view [UInt8], x: view Index, i: Int) -> Bytes {
+  let from = be(b, x.offsets + i * x.off_size, x.off_size)
+  let to = be(b, x.offsets + (i + 1) * x.off_size, x.off_size)
+  return Bytes { at: x.base + from, length: to - from }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// DICT
+
+// the operators this reader needs, with their operands; -1 where the dictionary has none
+struct Dict {
+  charstrings: Int,
+  private_size: Int,
+  private_at: Int,
+  subrs: Int,
+  vsindex: Int,
+  vstore: Int,
+  fd_array: Int,
+  fd_select: Int,
+  charstring_type: Int,
+  cid: Bool,
+}
+
+fn read_dict(b: view [UInt8], at: Int, length: Int) -> Result<Dict, String> {
+  var d = Dict {
+    charstrings: -1,
+    private_size: -1,
+    private_at: -1,
+    subrs: -1,
+    vsindex: 0,
+    vstore: -1,
+    fd_array: -1,
+    fd_select: -1,
+    charstring_type: 2,
+    cid: false,
+  }
+  if !have(at, length, b.len()) { return Err("CFF dictionary runs past the file") }
+  let end = at + length
+  var p = at
+  var args = List<Int>.new()
+  var count = 0
+  while p < end {
+    let c = be(b, p, 1)
+    p = p + 1
+    var value = 0
+    var operand = true
+    if c >= 32 && c <= 246 {
+      value = c - 139
+    } else if c >= 247 && c <= 254 {
+      if !have(p, 1, end) { return Err("CFF dictionary number is cut") }
+      let low = be(b, p, 1)
+      p = p + 1
+      value = if c <= 250 { (c - 247) * 256 + low + 108 } else { 0 - (c - 251) * 256 - low - 108 }
+    } else if c == 28 || c == 29 {
+      let size = if c == 28 { 2 } else { 4 }
+      if !have(p, size, end) { return Err("CFF dictionary number is cut") }
+      value = signed(be(b, p, size), if c == 28 { 32768 } else { 2147483648 })
+      p = p + size
+    } else if c == 30 {
+      // a real number, two digits to a byte, ended by the digit 15; no operator read here takes one
+      var done = false
+      while !done {
+        if !have(p, 1, end) { return Err("CFF dictionary number is cut") }
+        let v = be(b, p, 1)
+        p = p + 1
+        done = v / 16 == 15 || v % 16 == 15
+      }
+    } else if c <= 27 {
+      operand = false
+    } else {
+      return Err("CFF dictionary has an unknown byte {c}")
+    }
+    if operand {
+      if count >= limits.MAX_CFF2_STACK { return Err("CFF dictionary has too many operands") }
+      if count < args.len() { args.set(count, value) } else { args.push(value) }
+      count = count + 1
+      continue
+    }
+    var op = c
+    if c == 12 {
+      if !have(p, 1, end) { return Err("CFF dictionary operator is cut") }
+      op = 1200 + be(b, p, 1)
+      p = p + 1
+    }
+    var last = -1
+    if count > 0 { last = args.at(count - 1) }
+    if op == 17 { d.charstrings = last }
+    if op == 18 && count >= 2 {
+      d.private_size = args.at(count - 2)
+      d.private_at = last
+    }
+    if op == 19 { d.subrs = last }
+    if op == 22 { d.vsindex = last }
+    if op == 24 { d.vstore = last }
+    if op == 1206 { d.charstring_type = last }
+    if op == 1230 { d.cid = true }
+    if op == 1236 { d.fd_array = last }
+    if op == 1237 { d.fd_select = last }
+    count = 0
+  }
+  return Ok(d)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the table
+
+// the local subroutines and the default vsindex of the font whose dictionary is `d`
+fn add_private(b: view [UInt8], table: Int, end: Int, wide: Bool, d: view Dict, c: mut Cff) -> Result<Int, String> {
+  var subrs = no_index()
+  var vsindex = 0
+  if d.private_size >= 0 {
+    let at = table + d.private_at
+    if d.private_at < 0 || !have(at, d.private_size, end) { return Err("CFF private dictionary lies outside the table") }
+    let p = read_dict(b, at, d.private_size)?
+    vsindex = p.vsindex
+    if p.subrs >= 0 { subrs = read_index(b, at + p.subrs, end, wide)? }
+  }
+  c.locals.push(subrs)
+  c.vsindexes.push(vsindex)
+  return Ok(c.locals.len())
+}
+
+// the number of regions of each ItemVariationData of the variation store at `at`
+fn read_regions(b: view [UInt8], at: Int, end: Int, c: mut Cff) -> Result<Int, String> {
+  // a length of 2 bytes, then the store
+  let store = at + 2
+  if !have(store, 8, end) { return Err("CFF2 variation store runs past the table") }
+  if be(b, store, 2) != 1 { return Err("unknown CFF2 variation store format") }
+  let count = be(b, store + 6, 2)
+  if !have(store + 8, 4 * count, end) { return Err("CFF2 variation store runs past the table") }
+  for i in 0..count {
+    let data = store + be(b, store + 8 + 4 * i, 4)
+    if !have(data, 6, end) { return Err("CFF2 variation data lies outside the table") }
+    c.regions.push(be(b, data + 4, 2))
+  }
+  return Ok(count)
+}
+
+// the map from glyphs to font dictionaries, of `fonts` of them
+fn read_select(b: view [UInt8], at: Int, end: Int, glyphs: Int, fonts: Int, c: mut Cff) -> Result<Int, String> {
+  if !have(at, 1, end) { return Err("CFF FDSelect lies outside the table") }
+  let format = be(b, at, 1)
+  c.select_at = at
+  c.select_format = format
+  if format == 0 {
+    if !have(at + 1, glyphs, end) { return Err("CFF FDSelect runs past the table") }
+    for g in 0..glyphs {
+      if be(b, at + 1 + g, 1) >= fonts { return Err("CFF FDSelect names a font dictionary that is not there") }
+    }
+    return Ok(glyphs)
+  }
+  if format != 3 && format != 4 { return Err("unknown CFF FDSelect format {format}") }
+  // format 3 holds glyph numbers of 2 bytes and dictionary numbers of 1, format 4 of 4 and 2
+  let first = if format == 3 { 2 } else { 4 }
+  let font = if format == 3 { 1 } else { 2 }
+  let ranges = be(b, at + 1, first)
+  if ranges < 1 || ranges > glyphs { return Err("CFF FDSelect has {ranges} ranges for {glyphs} glyphs") }
+  let base = at + 1 + first
+  if !have(base, ranges * (first + font) + first, end) { return Err("CFF FDSelect runs past the table") }
+  var previous = -1
+  for i in 0..ranges {
+    let r = base + i * (first + font)
+    let g = be(b, r, first)
+    if g <= previous || (i == 0 && g != 0) { return Err("CFF FDSelect ranges are not in order") }
+    if be(b, r + first, font) >= fonts { return Err("CFF FDSelect names a font dictionary that is not there") }
+    previous = g
+  }
+  let sentinel = be(b, base + ranges * (first + font), first)
+  if sentinel != glyphs || previous >= glyphs { return Err("CFF FDSelect does not cover the {glyphs} glyphs") }
+  c.select_ranges = ranges
+  return Ok(ranges)
+}
+
+/// Verify the table of `length` bytes at `at` of `b`, a `CFF ` table when `version` is 1 and a `CFF2` table when it
+/// is 2, in a font of `glyphs` glyphs. The caller has checked that the table lies inside the file.
+pub fn parse(b: view [UInt8], at: Int, length: Int, version: Int, glyphs: Int) -> Result<Cff, String> {
+  if !have(at, length, b.len()) || length < 5 { return Err("CFF table too short") }
+  let end = at + length
+  let wide = version == 2
+  if be(b, at, 1) != version { return Err("CFF table has version {be(b, at, 1)}, expected {version}") }
+  let header = be(b, at + 2, 1)
+  if header < 4 || header > length { return Err("CFF header size {header}") }
+  var c = none()
+  c.version = version
+  var top_at = 0
+  var top_length = 0
+  var p = 0
+  if wide {
+    top_at = at + header
+    top_length = be(b, at + 3, 2)
+    if header < 5 || !have(top_at, top_length, end) { return Err("CFF2 top dictionary runs past the table") }
+    p = top_at + top_length
+  } else {
+    let names = read_index(b, at + header, end, false)?
+    if names.count != 1 { return Err("CFF table holds {names.count} fonts, expected 1") }
+    let tops = read_index(b, names.end, end, false)?
+    if tops.count != 1 { return Err("CFF table has {tops.count} top dictionaries, expected 1") }
+    let top = entry(b, tops, 0)
+    top_at = top.at
+    top_length = top.length
+    let strings = read_index(b, tops.end, end, false)?
+    p = strings.end
+  }
+  let top = read_dict(b, top_at, top_length)?
+  c.globals = read_index(b, p, end, wide)?
+  if top.charstring_type != 2 { return Err("CFF charstrings of type {top.charstring_type} are not supported") }
+  if top.charstrings <= 0 { return Err("CFF table has no charstrings") }
+  c.charstrings = read_index(b, at + top.charstrings, end, wide)?
+  if c.charstrings.count != glyphs { return Err("{c.charstrings.count} CFF charstrings for {glyphs} glyphs") }
+  if wide && top.vstore >= 0 { let _ = read_regions(b, at + top.vstore, end, c)? }
+  if !wide && !top.cid {
+    let _ = add_private(b, at, end, wide, top, c)?
+    return Ok(move c)
+  }
+  if top.fd_array <= 0 { return Err("CFF table has no font dictionaries") }
+  let fonts = read_index(b, at + top.fd_array, end, wide)?
+  if fonts.count < 1 || fonts.count > limits.MAX_CFF_FONT_DICTS {
+    return Err("{fonts.count} CFF font dictionaries, expected 1 to {limits.MAX_CFF_FONT_DICTS}")
+  }
+  for i in 0..fonts.count {
+    let e = entry(b, fonts, i)
+    let d = read_dict(b, e.at, e.length)?
+    let _ = add_private(b, at, end, wide, d, c)?
+  }
+  if top.fd_select > 0 {
+    let _ = read_select(b, at + top.fd_select, end, glyphs, fonts.count, c)?
+  } else if fonts.count != 1 {
+    return Err("CFF table has several font dictionaries and no FDSelect")
+  } else {
+    c.select_format = -1
+  }
+  return Ok(move c)
+}
+
+// the font dictionary of glyph `g`
+fn font_of(b: view [UInt8], c: view Cff, g: Int) -> Int {
+  if c.locals.len() == 1 { return 0 }
+  if c.select_format == 0 { return be(b, c.select_at + 1 + g, 1) }
+  let first = if c.select_format == 3 { 2 } else { 4 }
+  let font = if c.select_format == 3 { 1 } else { 2 }
+  let base = c.select_at + 1 + first
+  var lo = 0
+  var hi = c.select_ranges
+  while hi - lo > 1 {
+    let mid = (lo + hi) / 2
+    if be(b, base + mid * (first + font), first) <= g { lo = mid } else { hi = mid }
+  }
+  return be(b, base + lo * (first + font) + first, font)
+}
+
+/// True when glyph `g`, which must be inside the font, has a charstring of more than `n` bytes.
+pub fn longer_than(b: view [UInt8], c: view Cff, g: Int, n: Int) -> Bool {
+  return entry(b, c.charstrings, g).length > n
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// charstrings
+
+// the state of the interpreter: operands and the pen are in 16.16 fixed point
+struct Run {
+  stack: List<Int>,
+  n: Int,
+  x: Int,
+  y: Int,
+  // between a moveto and the next one; `drawn` once the contour has a segment
+  moved: Bool,
+  drawn: Bool,
+  width_done: Bool,
+  stems: Int,
+  steps: Int,
+  vsindex: Int,
+  font: Int,
+  glyph: Int,
+  out: Contours,
+}
+
+const ONE: Int = 65536
+const REACH: Int = 2147483648
+
+fn push(r: mut Run, v: Int, limit: Int) -> Result<Int, String> {
+  if r.n >= limit { return Err("glyph {r.glyph} overflows the operand stack") }
+  if r.n < r.stack.len() { r.stack.set(r.n, v) } else { r.stack.push(v) }
+  r.n = r.n + 1
+  return Ok(r.n)
+}
+
+fn add_point(r: mut Run, on: Bool) -> Result<Int, String> {
+  if r.x < 0 - REACH || r.x >= REACH || r.y < 0 - REACH || r.y >= REACH {
+    return Err("glyph {r.glyph} has a coordinate outside 16 bits")
+  }
+  if r.out.xs.len() >= limits.MAX_GLYPH_POINTS { return Err("glyph {r.glyph} has more than {limits.MAX_GLYPH_POINTS} points") }
+  r.out.xs.push(math.div_floor(r.x + ONE / 2, ONE))
+  r.out.ys.push(math.div_floor(r.y + ONE / 2, ONE))
+  r.out.on.push(on)
+  return Ok(0)
+}
+
+// before a segment: the contour gets its starting point only once it draws something
+fn begin(r: mut Run) -> Result<Int, String> {
+  if !r.moved { return Err("glyph {r.glyph} draws before its first move") }
+  if !r.drawn {
+    let _ = add_point(r, true)?
+    r.drawn = true
+  }
+  return Ok(0)
+}
+
+fn end_contour(r: mut Run) {
+  if r.drawn { r.out.ends.push(r.out.xs.len() - 1) }
+  r.drawn = false
+}
+
+fn move_by(r: mut Run, dx: Int, dy: Int) -> Result<Int, String> {
+  end_contour(r)
+  r.x = r.x + dx
+  r.y = r.y + dy
+  if r.x < 0 - REACH || r.x >= REACH || r.y < 0 - REACH || r.y >= REACH {
+    return Err("glyph {r.glyph} has a coordinate outside 16 bits")
+  }
+  r.moved = true
+  return Ok(0)
+}
+
+fn line_by(r: mut Run, dx: Int, dy: Int) -> Result<Int, String> {
+  let _ = begin(r)?
+  r.x = r.x + dx
+  r.y = r.y + dy
+  return add_point(r, true)
+}
+
+fn curve_by(r: mut Run, ax: Int, ay: Int, bx: Int, by: Int, cx: Int, cy: Int) -> Result<Int, String> {
+  let _ = begin(r)?
+  r.x = r.x + ax
+  r.y = r.y + ay
+  let _ = add_point(r, false)?
+  r.x = r.x + bx
+  r.y = r.y + by
+  let _ = add_point(r, false)?
+  r.x = r.x + cx
+  r.y = r.y + cy
+  return add_point(r, true)
+}
+
+// the first operator that clears the stack of a CFF charstring may find the advance width below its operands;
+// returns where the operands start
+fn skip_width(r: mut Run, version: Int, extra: Bool) -> Int {
+  let first = !r.width_done
+  r.width_done = true
+  if version == 1 && first && extra { return 1 }
+  return 0
+}
+
+fn bad(r: view Run, op: Int) -> Result<Int, String> {
+  return Err("glyph {r.glyph}: operator {op} has {r.n} operands")
+}
+
+// the operators that draw, and the moves; the operands are the whole stack
+fn draw(r: mut Run, op: Int, version: Int) -> Result<Int, String> {
+  let n = r.n
+  if op == 21 || op == 22 || op == 4 {
+    let wanted = if op == 21 { 2 } else { 1 }
+    let i = skip_width(r, version, n > wanted)
+    if n - i != wanted { return bad(r, op) }
+    if op == 21 { return move_by(r, r.stack.at(i), r.stack.at(i + 1)) }
+    if op == 22 { return move_by(r, r.stack.at(i), 0) }
+    return move_by(r, 0, r.stack.at(i))
+  }
+  r.width_done = true
+  if op == 5 {
+    if n < 2 || n % 2 != 0 { return bad(r, op) }
+    for k in 0..n / 2 { let _ = line_by(r, r.stack.at(2 * k), r.stack.at(2 * k + 1))? }
+    return Ok(0)
+  }
+  if op == 6 || op == 7 {
+    if n < 1 { return bad(r, op) }
+    var across = op == 6
+    for k in 0..n {
+      let d = r.stack.at(k)
+      let _ = line_by(r, if across { d } else { 0 }, if across { 0 } else { d })?
+      across = !across
+    }
+    return Ok(0)
+  }
+  if op == 8 || op == 24 || op == 25 {
+    // curves, with a line after them (24) or lines before them (25)
+    var i = 0
+    if op == 25 {
+      if n < 8 || (n - 6) % 2 != 0 { return bad(r, op) }
+      while i < n - 6 {
+        let _ = line_by(r, r.stack.at(i), r.stack.at(i + 1))?
+        i = i + 2
+      }
+    }
+    let tail = if op == 24 { 2 } else { 0 }
+    if n - i < 6 + tail || (n - i - tail) % 6 != 0 { return bad(r, op) }
+    while i < n - tail {
+      let _ = curve_by(r, r.stack.at(i), r.stack.at(i + 1), r.stack.at(i + 2), r.stack.at(i + 3), r.stack.at(i + 4), r.stack.at(i + 5))?
+      i = i + 6
+    }
+    if op == 24 { let _ = line_by(r, r.stack.at(i), r.stack.at(i + 1))? }
+    return Ok(0)
+  }
+  if op == 26 || op == 27 {
+    // curves that start and end upright (26) or flat (27), the first of them possibly not quite
+    var i = n % 4
+    if n < 4 || i > 1 { return bad(r, op) }
+    var lean = 0
+    if i == 1 { lean = r.stack.at(0) }
+    while i < n {
+      let a = r.stack.at(i)
+      let bx = r.stack.at(i + 1)
+      let by = r.stack.at(i + 2)
+      let c = r.stack.at(i + 3)
+      if op == 26 { let _ = curve_by(r, lean, a, bx, by, 0, c)? } else { let _ = curve_by(r, a, lean, bx, by, c, 0)? }
+      lean = 0
+      i = i + 4
+    }
+    return Ok(0)
+  }
+  // 30 and 31: curves that turn from upright to flat and back, the last one with an optional fifth operand
+  if n < 4 || n % 4 > 1 { return bad(r, op) }
+  var across = op == 31
+  var i = 0
+  while n - i >= 4 {
+    let a = r.stack.at(i)
+    let bx = r.stack.at(i + 1)
+    let by = r.stack.at(i + 2)
+    let c = r.stack.at(i + 3)
+    var last = 0
+    if n - i == 5 { last = r.stack.at(i + 4) }
+    if across { let _ = curve_by(r, a, 0, bx, by, last, c)? } else { let _ = curve_by(r, 0, a, bx, by, c, last)? }
+    across = !across
+    i = i + 4
+  }
+  return Ok(0)
+}
+
+// the four flex operators: two curves each
+fn flex(r: mut Run, op: Int) -> Result<Int, String> {
+  let wanted = if op == 34 { 7 } else if op == 35 { 13 } else if op == 36 { 9 } else { 11 }
+  if r.n != wanted { return bad(r, 1200 + op) }
+  r.width_done = true
+  var a = List<Int>.new()
+  for i in 0..wanted { a.push(r.stack.at(i)) }
+  if op == 34 {
+    let _ = curve_by(r, a.at(0), 0, a.at(1), a.at(2), a.at(3), 0)?
+    return curve_by(r, a.at(4), 0, a.at(5), 0 - a.at(2), a.at(6), 0)
+  }
+  if op == 35 {
+    let _ = curve_by(r, a.at(0), a.at(1), a.at(2), a.at(3), a.at(4), a.at(5))?
+    return curve_by(r, a.at(6), a.at(7), a.at(8), a.at(9), a.at(10), a.at(11))
+  }
+  if op == 36 {
+    let _ = curve_by(r, a.at(0), a.at(1), a.at(2), a.at(3), a.at(4), 0)?
+    return curve_by(r, a.at(5), 0, a.at(6), a.at(7), a.at(8), 0 - (a.at(1) + a.at(3) + a.at(7)))
+  }
+  let dx = a.at(0) + a.at(2) + a.at(4) + a.at(6) + a.at(8)
+  let dy = a.at(1) + a.at(3) + a.at(5) + a.at(7) + a.at(9)
+  let flat = math.abs(dx) > math.abs(dy)
+  let _ = curve_by(r, a.at(0), a.at(1), a.at(2), a.at(3), a.at(4), a.at(5))?
+  return curve_by(r, a.at(6), a.at(7), a.at(8), a.at(9), if flat { a.at(10) } else { 0 - dx }, if flat { 0 - dy } else { a.at(10) })
+}
+
+// Run one charstring or subroutine; true when `endchar` was met.
+fn execute(b: view [UInt8], c: view Cff, code: Bytes, depth: Int, r: mut Run) -> Result<Bool, String> {
+  let end = code.at + code.length
+  let limit = if c.version == 2 { limits.MAX_CFF2_STACK } else { limits.MAX_CFF_STACK }
+  var p = code.at
+  while p < end {
+    r.steps = r.steps + 1
+    if r.steps > limits.MAX_CHARSTRING_STEPS { return Err("glyph {r.glyph} takes more than {limits.MAX_CHARSTRING_STEPS} steps") }
+    let op = be(b, p, 1)
+    p = p + 1
+    // numbers
+    if op >= 32 || op == 28 {
+      var v = 0
+      if op == 28 || op == 255 {
+        let size = if op == 28 { 2 } else { 4 }
+        if !have(p, size, end) { return Err("glyph {r.glyph} has a cut number") }
+        v = if op == 28 { signed(be(b, p, 2), 32768) * ONE } else { signed(be(b, p, 4), 2147483648) }
+        p = p + size
+      } else if op <= 246 {
+        v = (op - 139) * ONE
+      } else {
+        if !have(p, 1, end) { return Err("glyph {r.glyph} has a cut number") }
+        let low = be(b, p, 1)
+        p = p + 1
+        v = ONE * (if op <= 250 { (op - 247) * 256 + low + 108 } else { 0 - (op - 251) * 256 - low - 108 })
+      }
+      let _ = push(r, v, limit)?
+      continue
+    }
+    if op == 10 || op == 29 {
+      if r.n < 1 { return Err("glyph {r.glyph} calls a subroutine without its number") }
+      r.n = r.n - 1
+      let list = if op == 10 { c.locals.at(r.font) } else { c.globals }
+      let bias = if list.count < 1240 { 107 } else if list.count < 33900 { 1131 } else { 32768 }
+      let i = math.div_floor(r.stack.at(r.n), ONE) + bias
+      if i < 0 || i >= list.count { return Err("glyph {r.glyph} calls a subroutine that is not there") }
+      if depth >= limits.MAX_SUBR_DEPTH { return Err("glyph {r.glyph} nests subroutines deeper than {limits.MAX_SUBR_DEPTH}") }
+      if execute(b, c, entry(b, list, i), depth + 1, r)? { return Ok(true) }
+      continue
+    }
+    if op == 11 && c.version == 1 {
+      if depth == 0 { return Err("glyph {r.glyph} returns from outside a subroutine") }
+      return Ok(false)
+    }
+    if op == 14 && c.version == 1 {
+      let i = skip_width(r, 1, r.n == 1 || r.n == 5)
+      if r.n - i == 4 { return Err("glyph {r.glyph} composes an accented character, which is not supported") }
+      if r.n - i != 0 { let _ = bad(r, op)? }
+      end_contour(r)
+      return Ok(true)
+    }
+    if op == 16 && c.version == 2 {
+      // n defaults, then n deltas for each region, then n: the deltas are dropped
+      if r.n < 1 { return Err("glyph {r.glyph} blends nothing") }
+      let count = math.div_floor(r.stack.at(r.n - 1), ONE)
+      if r.vsindex < 0 || r.vsindex >= c.regions.len() { return Err("glyph {r.glyph} has no variation data {r.vsindex}") }
+      let regions = c.regions.at(r.vsindex)
+      if count < 0 || count > r.n || count * (regions + 1) > r.n - 1 { return Err("glyph {r.glyph} blends more operands than it has") }
+      r.n = r.n - 1 - count * regions
+      continue
+    }
+    if op == 15 && c.version == 2 {
+      if r.n != 1 { let _ = bad(r, op)? }
+      r.vsindex = math.div_floor(r.stack.at(0), ONE)
+    } else if op == 1 || op == 3 || op == 18 || op == 23 || op == 19 || op == 20 {
+      // stem hints; before a mask the last ones may go without their operator
+      let i = skip_width(r, c.version, r.n % 2 == 1)
+      if (r.n - i) % 2 != 0 { let _ = bad(r, op)? }
+      r.stems = r.stems + (r.n - i) / 2
+      if r.stems > limits.MAX_STEM_HINTS { return Err("glyph {r.glyph} has more than {limits.MAX_STEM_HINTS} stem hints") }
+      if op == 19 || op == 20 {
+        let size = (r.stems + 7) / 8
+        if !have(p, size, end) { return Err("glyph {r.glyph} has a cut hint mask") }
+        p = p + size
+      }
+    } else if op == 12 {
+      if !have(p, 1, end) { return Err("glyph {r.glyph} has a cut operator") }
+      let second = be(b, p, 1)
+      p = p + 1
+      if second < 34 || second > 37 { return Err("glyph {r.glyph} uses operator 12 {second}, which is not supported") }
+      let _ = flex(r, second)?
+    } else if (op >= 4 && op <= 8) || op == 21 || op == 22 || (op >= 24 && op <= 27) || op == 30 || op == 31 {
+      let _ = draw(r, op, c.version)?
+    } else {
+      return Err("glyph {r.glyph} uses operator {op}, which is not supported")
+    }
+    r.n = 0
+  }
+  if depth == 0 && c.version == 1 { return Err("glyph {r.glyph} ends without endchar") }
+  return Ok(false)
+}
+
+/// The contours of glyph `g`, which must be inside the font, of the table `parse` verified in `b`. Fails, with a
+/// message, for a charstring that is cut or uses what is not supported, and above `limits.MAX_GLYPH_POINTS` points,
+/// `limits.MAX_SUBR_DEPTH` nested subroutines, `limits.MAX_CHARSTRING_STEPS` steps, `limits.MAX_STEM_HINTS` stem
+/// hints, the operand stack of the format or the range of 16-bit coordinates.
+pub fn glyph(b: view [UInt8], c: view Cff, g: Int) -> Result<Contours, String> {
+  let fd = font_of(b, c, g)
+  var r = Run {
+    stack: List<Int>.new(),
+    n: 0,
+    x: 0,
+    y: 0,
+    moved: false,
+    drawn: false,
+    width_done: false,
+    stems: 0,
+    steps: 0,
+    vsindex: c.vsindexes.at(fd),
+    font: fd,
+    glyph: g,
+    out: Contours { xs: List<Int>.new(), ys: List<Int>.new(), on: List<Bool>.new(), ends: List<Int>.new() },
+  }
+  let _ = execute(b, c, entry(b, c.charstrings, g), 0, r)?
+  end_contour(r)
+  return Ok(Contours { xs: r.out.xs.clone(), ys: r.out.ys.clone(), on: r.out.on.clone(), ends: r.out.ends.clone() })
+}

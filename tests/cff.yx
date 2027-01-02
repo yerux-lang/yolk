@@ -1,0 +1,269 @@
+// OpenType fonts with PostScript outlines (CFF and CFF2): the contours against the ones another reader gives for the
+// same files, the same pixels as TrueType for the same shapes, collections and fallbacks, and then the hostile
+// side: a font for every defect (tests/fonts/bad_cff_*.otf, made by tools/make_cff_fonts.py), every truncation and
+// every byte of the good fonts damaged. Nothing here may panic.
+import font
+import glyph
+import glyphcache
+import limits
+import text
+import yolk
+import std.fs
+
+fn load_bytes(name: view String) -> List<UInt8> { return fs.read_bytes("tests/fonts/{name}").unwrap() }
+
+fn open_font(name: view String) -> font.Font {
+  let bytes = load_bytes(name)
+  return font.parse(bytes).unwrap()
+}
+
+fn add(h: Int, v: Int) -> Int { return (h * 1000003 + v + 1000000) % 2147483647 }
+
+// one number for the points and the contour ends of a glyph
+fn digest(f: view font.Font, g: Int) -> Int {
+  let o = f.outline(g).unwrap()
+  var h = 7
+  for i in 0..o.xs.len() { h = add(add(add(h, o.xs.at(i)), o.ys.at(i)), if o.on.at(i) { 1 } else { 0 }) }
+  for k in 0..o.ends.len() { h = add(h, o.ends.at(k)) }
+  return h
+}
+
+// the expected numbers come from fontTools, drawing the same files
+fn check(name: view String, expected: view [Int]) {
+  let f = open_font(name)
+  assert(f.glyphs() == expected.len())
+  for g in 0..expected.len() {
+    if digest(f, g) != expected.at(g) { print("{name}: glyph {g} differs") }
+    assert(digest(f, g) == expected.at(g))
+  }
+}
+
+test "a CFF font keyed by names: every path operator, flex, hints, masks and subroutines" {
+  check("cff_tiny.otf", [794802705, 7, 82042246, 1547531685, 1451843246, 165949484, 337772451, 107803443])
+}
+
+test "a CFF font keyed by identifiers takes the subroutines of the font dictionary of each glyph" {
+  check("cff_cid.otf", [794802705, 7, 82042246, 1547531685, 1451843246, 165949484, 337772451, 107803443])
+}
+
+test "a CFF2 font is drawn at its default instance, its deltas dropped" {
+  check("cff2_tiny.otf", [794802705, 7, 82042246, 1650046887, 1551159196, 165949484, 337772451, 107803443])
+}
+
+test "the glyphs of a subset of Noto Sans CJK, CFF" {
+  check("cjk-subset.otf", [290863734, 7, 893206233, 1469867327, 198444119, 1428267483, 97531618, 466249145, 1569979292, 2105738969, 1620584331, 112826694, 786163932, 334018311, 585694497, 1765448669])
+}
+
+test "the glyphs of a subset of Noto Sans CJK, CFF2" {
+  check("cjk2-subset.otf", [290863734, 7, 647487397, 1637995421, 1430497852, 43085755, 1568505179, 1263852475, 1489213303, 538568756, 1895529182, 1831135230, 782784379, 1625685454, 133104890, 1602174805])
+}
+
+test "the same shapes give the same pixels from CFF and from TrueType" {
+  let quadratic = open_font("tiny.ttf")
+  let cubic = open_font("cff_tiny.otf")
+  // the triangle, made of lines in both
+  for size in [7, 20, 64, 200] {
+    let a = glyph.rasterize(quadratic, 2, size, 1).unwrap()
+    let b = glyph.rasterize(cubic, 2, size, 1).unwrap()
+    assert(a.left == b.left && a.top == b.top && a.width == b.width && a.height == b.height)
+    for i in 0..a.data.len() { assert(a.data.at(i) == b.data.at(i)) }
+  }
+  assert(!cubic.has_outline(1) && cubic.has_outline(2) && !cubic.has_outline(8))
+  assert(cubic.outline(2).unwrap().cubic && !quadratic.outline(2).unwrap().cubic)
+}
+
+// a collection of one face: the header, then the font with its table offsets moved by the header's length
+fn collection(name: view String) -> List<UInt8> {
+  let face = load_bytes(name)
+  var out = List<UInt8>.new()
+  for b in [116, 116, 99, 102, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 16] { out.push(b.to_uint8()) }
+  for i in 0..face.len() { out.push(face.at(i)) }
+  let tables = face.at(4).to_int() * 256 + face.at(5).to_int()
+  for t in 0..tables {
+    let at = 16 + 12 + 16 * t + 8
+    var offset = 0
+    for k in 0..4 { offset = offset * 256 + out.at(at + k).to_int() }
+    offset = offset + 16
+    for k in 0..4 {
+      let shift = [16777216, 65536, 256, 1]
+      out.set(at + k, (offset / shift[k] % 256).to_uint8())
+    }
+  }
+  return move out
+}
+
+test "a face of a collection with CFF outlines parses" {
+  for name in ["cjk-subset.otf", "cjk2-subset.otf"] {
+    let data = collection(name)
+    assert(font.parse(data).is_err())
+    let face = font.parse_face(data, 0).unwrap()
+    let plain = open_font(name)
+    for g in 0..plain.glyphs() { assert(digest(face, g) == digest(plain, g)) }
+    assert(font.parse_face(data, 1).is_err())
+  }
+}
+
+test "a CFF fallback draws the Chinese text a TrueType font lacks" {
+  var f = open_font("sans-subset.ttf")
+  assert(!f.has_glyph(20013))
+  let _ = f.add_fallback(open_font("cjk2-subset.otf")).unwrap()
+  let g = f.glyph_index(20013)
+  assert(g >= 65536 && f.has_outline(g) && f.outline(g).unwrap().cubic)
+  var c = yolk.canvas(yolk.new_surface(64, 32).unwrap())
+  var cache = glyphcache.glyph_cache(limits.MIN_GLYPH_CACHE_BYTES).unwrap()
+  let _ = c.draw_text(f, cache, "A中", 2, 24, text.style(24), yolk.paint(yolk.black())).unwrap()
+  var inked = 0
+  let s = c.into_surface()
+  for i in 0..s.pixels.len() / 4 { if s.pixels.at(4 * i + 3).to_int() > 0 { inked = inked + 1 } }
+  assert(inked > 60)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// hostile fonts
+
+fn refuses(name: view String, why: view String) {
+  let bytes = load_bytes("bad_cff_{name}.otf")
+  match font.parse(bytes) {
+    Ok(_) => {
+      print("{name} was accepted")
+      assert(false)
+    }
+    Err(e) => {
+      if !e.contains(why) { print("{name}: '{e}' does not mention '{why}'") }
+      assert(e.contains(why))
+    }
+  }
+}
+
+fn glyph_fails(name: view String, why: view String) {
+  let f = open_font("bad_cff_{name}.otf")
+  match f.outline(2) {
+    Ok(_) => {
+      print("{name} was accepted")
+      assert(false)
+    }
+    Err(e) => {
+      if !e.contains(why) { print("{name}: '{e}' does not mention '{why}'") }
+      assert(e.contains(why))
+      assert(glyph.rasterize(f, 2, 20, 0).is_err())
+    }
+  }
+}
+
+test "broken CFF structure is refused when the font is parsed" {
+  refuses("missing", "no CFF")
+  refuses("version", "version 3")
+  refuses("header", "CFF")
+  refuses("fonts", "holds 2 fonts")
+  refuses("type", "type 1")
+  refuses("count", "7 CFF charstrings")
+  refuses("charstrings", "past the table")
+  refuses("private", "private dictionary")
+  refuses("offsize", "offsets of 9 bytes")
+  refuses("offsets", "decrease")
+  refuses("start", "start at offset 1")
+  refuses("select_format", "FDSelect format 7")
+  refuses("select_font", "not there")
+  refuses("select_order", "not in order")
+  refuses("select_end", "does not cover")
+  refuses("select_missing", "no FDSelect")
+}
+
+test "hostile charstrings fail when their glyph is asked for" {
+  glyph_fails("recursion", "nests subroutines")
+  glyph_fails("fanout", "steps")
+  glyph_fails("no_subr", "not there")
+  glyph_fails("stack", "operand stack")
+  glyph_fails("stack2", "operand stack")
+  glyph_fails("no_endchar", "without endchar")
+  glyph_fails("cut_number", "cut number")
+  glyph_fails("cut_mask", "cut hint mask")
+  glyph_fails("stems", "stem hints")
+  glyph_fails("operator", "operator 12 10")
+  glyph_fails("reserved", "operator 2,")
+  glyph_fails("arguments", "has 3 operands")
+  glyph_fails("no_move", "before its first move")
+  glyph_fails("coordinate", "16 bits")
+  glyph_fails("points", "points")
+  glyph_fails("accent", "accented")
+  glyph_fails("blend", "blends more")
+  glyph_fails("vsindex", "variation data 7")
+  glyph_fails("endchar2", "operator 14")
+}
+
+// parse, and when that works go through every glyph
+fn survive(bytes: view [UInt8]) {
+  match font.parse(bytes) {
+    Ok(f) => {
+      let n = if f.glyphs() > 20 { 20 } else { f.glyphs() }
+      for g in 0..n {
+        let _ = f.has_outline(g)
+        let _ = glyph.rasterize(f, g, 17, 0)
+      }
+    }
+    Err(_) => {}
+  }
+}
+
+fn names() -> List<String> {
+  var l = List<String>.new()
+  for n in ["cff_tiny.otf", "cff_cid.otf", "cff2_tiny.otf", "cjk-subset.otf", "cjk2-subset.otf"] { l.push(String.from(n)) }
+  return move l
+}
+
+test "every truncation of a CFF font is refused or drawn, never a crash" {
+  let all = names()
+  for k in 0..all.len() {
+    let whole = load_bytes(all.at(k))
+    var cut = List<UInt8>.new()
+    for n in 0..whole.len() {
+      survive(cut)
+      cut.push(whole.at(n))
+    }
+  }
+}
+
+test "a CFF table cut short inside a whole file is refused or drawn" {
+  let all = names()
+  for k in 0..all.len() {
+    var data = load_bytes(all.at(k))
+    // the directory entry of the CFF or CFF2 table
+    var at = 12
+    while !(data.at(at).to_int() == 67 && data.at(at + 1).to_int() == 70) { at = at + 16 }
+    let length = data.at(at + 14).to_int() * 256 + data.at(at + 15).to_int()
+    for n in 0..length {
+      data.set(at + 14, (n / 256).to_uint8())
+      data.set(at + 15, (n % 256).to_uint8())
+      survive(data)
+    }
+  }
+}
+
+test "every byte of a CFF font damaged is refused or drawn, never a crash" {
+  let all = names()
+  for k in 0..all.len() {
+    var data = load_bytes(all.at(k))
+    for i in 0..data.len() {
+      let was = data.at(i).to_int()
+      for v in [0, 28, 255, (was + 128) % 256, (was + 1) % 256] {
+        data.set(i, v.to_uint8())
+        survive(data)
+      }
+      data.set(i, was.to_uint8())
+    }
+  }
+}
+
+test "a cubic outline with stray control points is refused" {
+  var o = font.empty_outline()
+  o.cubic = true
+  for i in 0..3 {
+    o.xs.push(i * 100)
+    o.ys.push(i * i * 100)
+    o.on.push(i != 1)
+  }
+  o.ends.push(2)
+  assert(glyph.outline_path(o, 1000, 20, 0).is_err())
+  o.on.set(0, false)
+  assert(glyph.outline_path(o, 1000, 20, 0).is_err())
+}

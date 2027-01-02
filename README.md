@@ -64,8 +64,8 @@ Path coordinates are 24.8 fixed point (256 units to a pixel), so curves and edge
   one is an exact copy.
 - **Shadows and blur**: `draw_shadow` and `draw_shadow_rect` tint a blurred copy of a shape; `blur` blurs a surface.
   The blur is three box passes per axis (close to a Gaussian), with the radius and the pixel count capped.
-- **Text**: `load_font` reads a TrueType font strictly (head, maxp, hhea, hmtx, cmap formats 4 and 12, loca, glyf with
-  simple and composite glyphs, kern format 0), validating every offset and length and capping tables, glyphs, points
+- **Text**: `load_font` reads a TrueType or OpenType font strictly (head, maxp, hhea, hmtx, cmap formats 4 and 12, loca
+  and glyf with simple and composite glyphs, or CFF and CFF2, and kern format 0), validating every offset and length and capping tables, glyphs, points
   and nesting. Glyph outlines become paths and are filled with the same exact-area scan as any shape (no hinting), into
   masks kept in a `GlyphCache` with a hard memory cap and least-recently-used eviction. `Canvas.draw_text` lays out a
   string (strict UTF-8, line breaks, kerning, left, centre or right alignment, a box width with an ellipsis), places
@@ -155,7 +155,7 @@ The reference is the mature, full-featured 2D engine this project is sized again
 | PNG decode and encode | yes | 1 |
 | JPEG decode | yes: baseline, extended sequential and progressive Huffman, 8-bit, gray and YCbCr (or RGB by the Adobe flag), any sampling factors, restart intervals; not arithmetic coding, lossless, 12-bit, CMYK, EXIF orientation or color profiles (see [JPEG](#jpeg)) | 3b |
 | WebP, GIF, BMP, ICO, AVIF, JPEG encode | no, by design | none |
-| TrueType reading, glyph outlines, glyph cache | yes: strict reader (cmap 4 and 12, simple and composite glyphs, kern), outlines through the path rasterizer, a cache with a hard byte cap and LRU eviction; collections by face, fallback fonts for the characters a font lacks; no PostScript outlines or variable fonts | 4 |
+| TrueType reading, glyph outlines, glyph cache | yes: strict reader (cmap 4 and 12, simple and composite glyphs, CFF and CFF2, kern), outlines through the path rasterizer, a cache with a hard byte cap and LRU eviction; collections by face, fallback fonts for the characters a font lacks; of a variable CFF2 font only the default instance | 4 |
 | Text shaping | basic only: one code point is one glyph, advances and pair kerning (`kern`; no `GPOS`), strict UTF-8, line breaks, alignment, ellipsis | 4 |
 | Hinting, complex scripts, bidirectional text | no, by design | none |
 | Color management and ICC profiles | no, sRGB only | none |
@@ -193,6 +193,7 @@ re-exports the common names; the modules hold the rest.
 | `zlib` | `deflate`, `inflate`, `deflate_zlib`, `inflate_zlib`, `adler32` |
 | `diff` | `diff`, `DiffReport` |
 | `font` | `Font`, `parse`, `load`, `Outline`; methods `glyph_index`, `advance`, `kerning`, `outline`, `has_outline`, metrics |
+| `cff` | internal: CFF and CFF2 tables and their charstrings |
 | `glyph` | `GlyphMask`, `rasterize`, `outline_path`, `scale_fixed`, `scale_signed` |
 | `glyphcache` | `GlyphCache`, `glyph_cache`, `get`, `memory`, `stats`, `clear` |
 | `text` | `TextStyle`, `style`, `Align`, `layout`, `measure`, `font_metrics`, `count_code_points` |
@@ -261,8 +262,8 @@ slow: [Benchmarks](docs/BENCHMARKS.md).
 `bash check.sh` runs everything: the documentation checks, the API listing, the tests, the golden images against a
 second decoder, the example and the benchmark build. See [Testing](docs/testing.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
 
-The test font in `tests/fonts` is a subset of Liberation Sans, under the SIL Open Font License 1.1 (see
-[tests/fonts/OFL.txt](tests/fonts/OFL.txt)); it is test data and not part of the library.
+The test fonts in `tests/fonts` include subsets of Liberation Sans and Noto Sans CJK, under the SIL Open Font License 1.1 (see
+[tests/fonts/OFL.txt](tests/fonts/OFL.txt)); they are test data and not part of the library.
 
 Licensed under either of MIT ([LICENSE-MIT](LICENSE-MIT)) or Apache-2.0 ([LICENSE-APACHE](LICENSE-APACHE)), at your
 option.

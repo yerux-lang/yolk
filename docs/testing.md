@@ -27,6 +27,7 @@
 | `tests/hostile3.yx` | a negative test for every cap of phase 3: gradient stops and geometry, clip mask memory, mask and save depth, image transform terms, blur radius and size, shadow size |
 | `tests/phase4.yx` | properties of phase 4: the real font reads, tiny-font outlines (implied points, matrices, nesting), exact glyph masks, the width of a line equals the sum of the advances, doubling the size, lines, controls and tabs, alignment, ellipsis, strict UTF-8, empty text, determinism of cached glyphs, translation, paint and clip, cache cap and eviction |
 | `tests/hostile4.yx` | a negative test for every cap of phase 4 and one font for each defect in `tests/fonts/bad_*.ttf`; every truncation of two fonts; absurd positions and sizes |
+| `tests/cff.yx` | CFF and CFF2: contours against those fontTools gives, collections and fallbacks, a font for each defect in `tests/fonts/bad_cff_*.otf`, every truncation and damaged byte of the good ones |
 | `tests/textscenes.yx` | the 27 scenes of the text goldens (`tests/golden/t4_*.png`, listed in `tests/golden.yx`) |
 | `tests/fuzz4.yx` | deterministic fuzzing of phase 4: mutated fonts (flipped bytes, runs, truncations, extreme 16-bit fields, copied blocks) and random text |
 | `tests/scenes5.yx` | the 7 scenes of the phase 5 goldens (`tests/golden/p5_*.png`, listed in `tests/golden.yx`): the extra blend modes and dashed strokes |
@@ -90,6 +91,9 @@ outside the clip changes. The caps keep the time bounded: the worst path is cut 
 `tests/fonts/sans-subset.ttf` is the one real font (a subset of Liberation Sans, under the SIL Open Font License; the
 license and the origin are in `tests/fonts/OFL.txt`). Regenerate it with
 `python3 tools/make_font_subset.py /usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf tests/fonts/sans-subset.ttf`.
+`cff_tiny.otf`, `cff_cid.otf`, `cff2_tiny.otf` and `bad_cff_*.otf` come from
+`python3 tools/make_cff_fonts.py tests/fonts`, and `cjk-subset.otf` and `cjk2-subset.otf` (a few characters of Noto
+Sans CJK, under the SIL Open Font License) from `tools/make_cjk_subset.py`, which needs fontTools.
 `tiny.ttf`, `tiny12.ttf`, `tiny_dots.ttf`, `huge_glyph.ttf` and the `bad_*.ttf` series come from
 `python3 tools/make_test_fonts.py tests/fonts`: every glyph of the tiny fonts is a shape known by heart (a square, a
 triangle, a contour of off-curve points, a leaf, composites with a scale, an axis matrix and nesting, a ring), and

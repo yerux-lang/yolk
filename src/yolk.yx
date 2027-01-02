@@ -76,7 +76,7 @@ pub type ImagePaint = image.ImagePaint
 pub type Sampling = image.Sampling
 /// An affine transform in fixed point.
 pub type Matrix = geom.Matrix
-/// A TrueType font, parsed and checked; see `font.parse`.
+/// A TrueType or OpenType font, parsed and checked; see `font.parse`.
 pub type Font = font.Font
 /// Rasterized glyphs kept for reuse, with a memory cap; see `glyphcache.glyph_cache`.
 pub type GlyphCache = glyphcache.GlyphCache
@@ -175,13 +175,13 @@ pub fn image_paint() -> ImagePaint { return image.image_paint() }
 /// Blur every channel of a surface; see `shadow.blur`.
 pub fn blur(s: view Surface, radius: Int) -> Result<Surface, String> { return shadow.blur(s, radius) }
 
-/// Read and parse the TrueType font at `path`; see `font.load`.
+/// Read and parse the TrueType or OpenType font at `path`; see `font.load`.
 pub fn load_font(path: view String) -> Result<Font, String> { return font.load(path) }
 
-/// Parse a TrueType font held in memory; see `font.parse`.
+/// Parse a TrueType or OpenType font held in memory; see `font.parse`.
 pub fn parse_font(bytes: view [UInt8]) -> Result<Font, String> { return font.parse(bytes) }
 
-/// Face `index` of a TrueType collection held in memory; see `font.parse_face`.
+/// Face `index` of a font collection held in memory; see `font.parse_face`.
 pub fn parse_font_face(bytes: view [UInt8], index: Int) -> Result<Font, String> { return font.parse_face(bytes, index) }
 
 /// Read and parse face `index` of the collection or font at `path`.

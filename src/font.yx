@@ -1,11 +1,13 @@
-// font: a minimal, strict TrueType reader. It reads the tables a renderer without hinting needs (head, maxp, hhea,
-// hmtx, loca, glyf, cmap and the pair kerning of kern) and refuses anything it does not understand or cannot
-// verify: every offset and length is checked against the file before a byte is read, every count is capped by
-// `limits.yx`, and the whole of loca, of the character map and of the kerning pairs is validated once, when the font
-// is parsed, so a lookup afterwards cannot leave the file. Fonts with PostScript outlines, collections and
-// variable fonts are refused. Hinting instructions are skipped, never run. Checksums are not verified.
+// font: a strict reader of TrueType and OpenType fonts. It reads the tables a renderer without hinting needs (head,
+// maxp, hhea, hmtx, cmap, the pair kerning of kern, and the outlines: loca and glyf, or CFF or CFF2 through
+// `cff.yx`) and refuses anything it does not understand or cannot verify: every offset and length is checked against
+// the file before a byte is read, every count is capped by `limits.yx`, and the whole of loca or of the CFF
+// structure, of the character map and of the kerning pairs is validated once, when the font is parsed, so a lookup
+// afterwards cannot leave the file. Hinting instructions are skipped, never run, and of a variable font only the
+// default instance is read. Checksums are not verified.
 //
 // Coordinates here are font units; `glyph.yx` scales them. Nothing in this module does floating point.
+import cff
 import geom
 import limits
 import std.fs
@@ -33,6 +35,7 @@ pub struct Font {
   cmap_count: Int,
   kern: Int,
   kern_pairs: Int,
+  cff: cff.Cff,
   fallbacks: List<Font>,
 }
 
@@ -40,12 +43,14 @@ pub struct Font {
 const FACE: Int = 65536
 
 /// The points of one glyph in font units, y up. Point `i` is on the curve when `on[i]` is true; `ends[k]` is the
-/// index of the last point of contour `k`.
-pub struct Outline { xs: List<Int>, ys: List<Int>, on: List<Bool>, ends: List<Int> }
+/// index of the last point of contour `k`. Off the curve, a point of a TrueType glyph is the control point of a
+/// quadratic curve; when `cubic` is true (CFF and CFF2) the off-curve points come in pairs, the two control points of
+/// a cubic curve.
+pub struct Outline { xs: List<Int>, ys: List<Int>, on: List<Bool>, ends: List<Int>, cubic: Bool }
 
 /// An outline with no points.
 pub fn empty_outline() -> Outline {
-  return Outline { xs: List<Int>.new(), ys: List<Int>.new(), on: List<Bool>.new(), ends: List<Int>.new() }
+  return Outline { xs: List<Int>.new(), ys: List<Int>.new(), on: List<Bool>.new(), ends: List<Int>.new(), cubic: false }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -94,15 +99,15 @@ fn need(t: view Table, name: view String) -> Result<Int, String> {
   return Ok(t.length)
 }
 
-/// Parse a TrueType font file. Fails, with a message that names the problem, when the file is above
-/// `limits.MAX_FONT_BYTES` or too short, is not a TrueType font (PostScript outlines and collections are refused),
-/// lacks one of head, maxp, hhea, hmtx, cmap, loca or glyf, has a table outside the file or above
-/// `limits.MAX_FONT_TABLE_BYTES`, has more than `limits.MAX_FONT_TABLES` tables or two with one name, or has a
-/// head, maxp, hhea, hmtx, loca, cmap or kern table that is inconsistent. A font with no usable character map or a
-/// kern table of an unknown kind is not refused for the kern table: kerning is simply absent.
+/// Parse a TrueType or OpenType font file. Fails, with a message that names the problem, when the file is above
+/// `limits.MAX_FONT_BYTES` or too short, is neither (collections are refused, see `parse_face`), lacks one of head,
+/// maxp, hhea, hmtx, cmap or its outlines (loca and glyf, or CFF or CFF2 for a font marked `OTTO`), has a table
+/// outside the file or above `limits.MAX_FONT_TABLE_BYTES`, has more than `limits.MAX_FONT_TABLES` tables or two
+/// with one name, or has a head, maxp, hhea, hmtx, loca, CFF, cmap or kern table that is inconsistent. A kern table
+/// of an unknown kind is not refused: kerning is simply absent.
 pub fn parse(bytes: view [UInt8]) -> Result<Font, String> { return parse_at(bytes, 0) }
 
-/// Parse face `index` of a TrueType collection (a `.ttc` file), or of a plain font, which has only face 0. The same
+/// Parse face `index` of a font collection (a `.ttc` file), or of a plain font, which has only face 0. The same
 /// checks as `parse` apply to the face.
 pub fn parse_face(bytes: view [UInt8], index: Int) -> Result<Font, String> {
   let n = bytes.len()
@@ -125,9 +130,9 @@ fn parse_at(bytes: view [UInt8], base: Int) -> Result<Font, String> {
   if n > limits.MAX_FONT_BYTES { return Err("font file above {limits.MAX_FONT_BYTES} bytes") }
   if n < 12 { return Err("font file shorter than a table directory") }
   let version = u32(bytes, base)
-  if version == tag(79, 84, 84, 79) { return Err("fonts with PostScript outlines are not supported") }
+  let postscript = version == tag(79, 84, 84, 79)
   if version == tag(116, 116, 99, 102) { return Err("font collections are not supported") }
-  if version != 65536 && version != tag(116, 114, 117, 101) { return Err("not a TrueType font (version {version})") }
+  if !postscript && version != 65536 && version != tag(116, 114, 117, 101) { return Err("not a TrueType or OpenType font (version {version})") }
   let count = u16(bytes, base + 4)
   if count < 1 || count > limits.MAX_FONT_TABLES { return Err("font has {count} tables, expected 1 to {limits.MAX_FONT_TABLES}") }
   if !have(n, base + 12, 16 * count) { return Err("table directory runs past the end of the file") }
@@ -139,6 +144,8 @@ fn parse_at(bytes: view [UInt8], base: Int) -> Result<Font, String> {
   var glyf = missing()
   var cmap = missing()
   var kern = missing()
+  var cff1 = missing()
+  var cff2 = missing()
   var seen = List<Int>.new()
   for i in 0..count {
     let at = base + 12 + 16 * i
@@ -160,6 +167,8 @@ fn parse_at(bytes: view [UInt8], base: Int) -> Result<Font, String> {
     if name == tag(103, 108, 121, 102) { glyf = t }
     if name == tag(99, 109, 97, 112) { cmap = t }
     if name == tag(107, 101, 114, 110) { kern = t }
+    if name == tag(67, 70, 70, 32) { cff1 = t }
+    if name == tag(67, 70, 70, 50) { cff2 = t }
   }
   // head
   if need(head, "head")? < 54 { return Err("head table too short") }
@@ -168,10 +177,12 @@ fn parse_at(bytes: view [UInt8], base: Int) -> Result<Font, String> {
   if upem < 16 || upem > 16384 { return Err("units per em {upem} outside 16..=16384") }
   let loc_format = i16(bytes, head.offset + 50)
   if loc_format != 0 && loc_format != 1 { return Err("loca format {loc_format} is neither 0 nor 1") }
-  if i16(bytes, head.offset + 52) != 0 { return Err("unknown glyph data format") }
-  // maxp
-  if need(maxp, "maxp")? < 32 { return Err("maxp table too short") }
-  if u32(bytes, maxp.offset) != 65536 { return Err("maxp table is not version 1.0") }
+  if !postscript && i16(bytes, head.offset + 52) != 0 { return Err("unknown glyph data format") }
+  if postscript && !cff1.found && !cff2.found { return Err("font has no CFF or CFF2 table") }
+  // maxp: version 1.0 with TrueType outlines, 0.5 with PostScript ones
+  if need(maxp, "maxp")? < (if postscript { 6 } else { 32 }) { return Err("maxp table too short") }
+  if !postscript && u32(bytes, maxp.offset) != 65536 { return Err("maxp table is not version 1.0") }
+  if postscript && u32(bytes, maxp.offset) != 20480 { return Err("maxp table is not version 0.5") }
   let glyphs = u16(bytes, maxp.offset + 4)
   if glyphs < 1 || glyphs > limits.MAX_FONT_GLYPHS { return Err("glyph count {glyphs} outside 1..={limits.MAX_FONT_GLYPHS}") }
   // hhea and hmtx
@@ -179,17 +190,24 @@ fn parse_at(bytes: view [UInt8], base: Int) -> Result<Font, String> {
   let metrics = u16(bytes, hhea.offset + 34)
   if metrics < 1 || metrics > glyphs { return Err("{metrics} horizontal metrics for {glyphs} glyphs") }
   if need(hmtx, "hmtx")? < 4 * metrics + 2 * (glyphs - metrics) { return Err("hmtx table too short for {glyphs} glyphs") }
-  // loca and glyf
-  let loca_size = if loc_format == 1 { 4 } else { 2 }
-  if need(loca, "loca")? < (glyphs + 1) * loca_size { return Err("loca table too short for {glyphs} glyphs") }
-  let glyf_len = need(glyf, "glyf")?
-  var previous = 0
-  for g in 0..glyphs + 1 {
-    let at = loca.offset + g * loca_size
-    let v = if loc_format == 1 { u32(bytes, at) } else { 2 * u16(bytes, at) }
-    if v < previous { return Err("loca offsets decrease at glyph {g}") }
-    if v > glyf_len { return Err("loca offset of glyph {g} lies outside glyf") }
-    previous = v
+  // the outlines: CFF or CFF2, else loca and glyf
+  var outlines = cff.none()
+  var glyf_len = 0
+  if postscript {
+    let t = if cff2.found { cff2 } else { cff1 }
+    outlines = cff.parse(bytes, t.offset, t.length, if cff2.found { 2 } else { 1 }, glyphs)?
+  } else {
+    let loca_size = if loc_format == 1 { 4 } else { 2 }
+    if need(loca, "loca")? < (glyphs + 1) * loca_size { return Err("loca table too short for {glyphs} glyphs") }
+    glyf_len = need(glyf, "glyf")?
+    var previous = 0
+    for g in 0..glyphs + 1 {
+      let at = loca.offset + g * loca_size
+      let v = if loc_format == 1 { u32(bytes, at) } else { 2 * u16(bytes, at) }
+      if v < previous { return Err("loca offsets decrease at glyph {g}") }
+      if v > glyf_len { return Err("loca offset of glyph {g} lies outside glyf") }
+      previous = v
+    }
   }
   // cmap
   if need(cmap, "cmap")? < 4 { return Err("cmap table too short") }
@@ -225,6 +243,7 @@ fn parse_at(bytes: view [UInt8], base: Int) -> Result<Font, String> {
     cmap_count: cmap_found.count,
     kern: kern_at,
     kern_pairs: kern_pairs,
+    cff: move outlines,
     fallbacks: List<Font>.new(),
   })
 }
@@ -521,12 +540,20 @@ impl Font {
     return 0
   }
 
-  /// True when `glyph` has data in glyf (a space has none and draws nothing).
+  /// True when `glyph` has something to draw (a space has not).
   fn has_outline(view self, glyph: Int) -> Bool {
     if glyph >= FACE && glyph / FACE <= self.fallbacks.len() {
       return self.fallbacks.at(glyph / FACE - 1).has_outline(glyph % FACE)
     }
     if glyph < 0 || glyph >= self.glyph_count { return false }
+    if self.cff.version != 0 {
+      // a long charstring is taken as ink; a few bytes (an advance width, endchar) are interpreted to tell
+      if cff.longer_than(self.data, self.cff, glyph, 8) { return true }
+      match cff.glyph(self.data, self.cff, glyph) {
+        Ok(found) => { return !found.xs.is_empty() }
+        Err(_) => { return false }
+      }
+    }
     return self.loca_at(glyph + 1) > self.loca_at(glyph)
   }
 
@@ -549,7 +576,9 @@ impl Font {
   /// its glyph, for more than `limits.MAX_GLYPH_POINTS` points, for components nested deeper than
   /// `limits.MAX_COMPOSITE_DEPTH` (which includes a glyph that contains itself) or more than
   /// `limits.MAX_COMPOSITE_PARTS` components, for a component placed by matching points (not supported) and for a
-  /// coordinate outside the range of a 16-bit font unit.
+  /// coordinate outside the range of a 16-bit font unit. For a CFF or CFF2 glyph, fails also for a charstring that is
+  /// cut or uses what is not supported and above the caps of `limits.yx` on subroutine depth, steps, stem hints and
+  /// operands.
   fn outline(view self, glyph: Int) -> Result<Outline, String> {
     if glyph >= FACE && glyph / FACE <= self.fallbacks.len() {
       let face = glyph / FACE - 1
@@ -561,6 +590,10 @@ impl Font {
       return Ok(move found)
     }
     if glyph < 0 || glyph >= self.glyph_count { return Err("glyph {glyph} outside the font") }
+    if self.cff.version != 0 {
+      let found = cff.glyph(self.data, self.cff, glyph)?
+      return Ok(Outline { xs: found.xs.clone(), ys: found.ys.clone(), on: found.on.clone(), ends: found.ends.clone(), cubic: true })
+    }
     var out = empty_outline()
     var parts = Parts { seen: 0 }
     self.load_glyph(glyph, 0, parts, out)?

@@ -188,9 +188,16 @@ window. This page records the decisions that shape the code.
   disjoint, ending at 0xFFFF, every glyph array read inside the table; format 12 groups sorted, disjoint, below
   U+10FFFF, capped in number) and `kern` (format 0 pairs sorted so a binary search is sound). Lookups afterwards read
   through helpers that bound-check again and answer 0 when out of range, so a bug in the validation cannot turn into a
-  read outside the file. Not read, on purpose: PostScript outlines (`OTTO`), collections, variable fonts, `GPOS`
+  read outside the file. Not read, on purpose: the variations of a variable font, `GPOS`
   kerning, vertical metrics, color glyphs, and the instructions of a glyph (skipped, never run). Checksums are not
   verified. A `kern` table of an unknown version or kind means "no kerning", not an error.
+- **PostScript outlines are a module of their own** (`cff.yx`). `parse` verifies the headers, the dictionaries, every
+  INDEX and the FDSelect once; a charstring is interpreted when its glyph is asked for, with caps on subroutine depth,
+  operands, stem hints, points and the total number of steps, which is what stops subroutines that call each other many
+  times over. CFF2 `blend` keeps the default values, so a variable font is drawn at its default instance (the Noto CJK
+  of Android has weight 400 there). The arithmetic operators of Type 2, the accented-character form of `endchar` and
+  FontMatrix are not supported. Points are rounded to whole font units. The contours were compared with those of
+  fontTools for every glyph of three Noto CJK collections and of the OpenType fonts of a Debian system.
 - **Glyphs are checked when they are asked for.** `Font.outline` fails with a message for a glyph that runs past its
   length, has contour ends that do not increase, claims more than `MAX_GLYPH_POINTS` points (8,192, components
   included), has coordinates outside 16 bits, or has components nested deeper than `MAX_COMPOSITE_DEPTH` (6) or more

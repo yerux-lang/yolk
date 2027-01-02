@@ -1,5 +1,5 @@
-// glyph: from the outline of a glyph to pixels. The quadratic contours of a TrueType glyph become a `Path` in 24.8
-// fixed point (a run of off-curve points implies on-curve points halfway between them), which the scan converter of
+// glyph: from the outline of a glyph to pixels. The contours of a glyph (cubic for CFF, and for TrueType quadratic)
+// become a `Path` in 24.8 fixed point (in TrueType a run of off-curve points implies on-curve points halfway between them), which the scan converter of
 // phase 2 fills non-zero into an 8-bit coverage mask with exact area coverage: the same anti-aliasing as every
 // other shape, and no hinting. A glyph is rasterized at a whole pixel size with the pen at one of four horizontal
 // quarter-pixel positions; the baseline always sits on a pixel boundary.
@@ -67,6 +67,26 @@ pub fn outline_path(o: view font.Outline, upem: Int, size: Int, dx: Int) -> Resu
         found = true
         break
       }
+    }
+    if o.cubic {
+      if !found || begin != 0 { return Err("outline contour {k} does not start on the curve") }
+      b.move_to(pts.at(0).x, pts.at(0).y)
+      var i = 1
+      while i < n {
+        if pts.at(i).on {
+          b.line_to(pts.at(i).x, pts.at(i).y)
+          i = i + 1
+          continue
+        }
+        if i + 1 >= n || pts.at(i + 1).on { return Err("outline contour {k} has a lone cubic control point") }
+        // the last curve may end on the first point of the contour without repeating it
+        let end = (i + 2) % n
+        if !pts.at(end).on { return Err("outline contour {k} has three cubic control points in a row") }
+        b.cubic_to(pts.at(i).x, pts.at(i).y, pts.at(i + 1).x, pts.at(i + 1).y, pts.at(end).x, pts.at(end).y)
+        i = i + 3
+      }
+      b.close()
+      continue
     }
     var start = if found { Pt { x: pts.at(begin).x, y: pts.at(begin).y, on: true } } else { mid(pts.at(n - 1), pts.at(0)) }
     b.move_to(start.x, start.y)
