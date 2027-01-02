@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
+
+**Check code that builds a `font.Outline` before you update:** the struct has a new field, `cubic`, so a literal that
+does not name it no longer compiles. That is why this is a minor release.
 
 - OpenType fonts with PostScript outlines (`CFF ` and `CFF2` tables) are read, alone or as faces of a `.ttc`, so
   Noto CJK as Linux and Android ship it draws. Of a variable CFF2 font only the default instance is drawn.
